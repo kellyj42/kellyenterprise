@@ -300,7 +300,7 @@ export default function DashboardPage() {
           <div className="flex items-center gap-3">
             <div className="hidden items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 text-sm text-gray-500 md:flex">
               <Search size={16} />
-              <span>Search...</span>
+              <span>Search..</span>
               <span className="ml-5 rounded bg-gray-100 px-2 py-1 text-xs">⌘ K</span>
             </div>
 
