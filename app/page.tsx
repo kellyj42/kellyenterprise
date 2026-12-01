@@ -1,7 +1,6 @@
-
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -28,6 +27,11 @@ import {
   CalendarDays,
   X,
 } from "lucide-react";
+import { formatUGX } from "@/lib/currency";
+import {
+  formatKampalaDate,
+  getKampalaDayRangeUtc,
+} from "@/lib/timezones";
 
 const dailyStats = {
   revenue: 185000,
@@ -68,8 +72,12 @@ const inventory = [
   { name: "Popcorn Kernels", sku: "RAW-001", stock: 2, unit: "kg", level: "Low stock" },
 ];
 
-const formatUGX = (amount: number) =>
-  `UGX ${amount.toLocaleString("en-UG")}`;
+const openingFloatAmount = 20000;
+const cashSalesAmount = 185000;
+const cashOutAmount = 28000;
+const expectedClosingBalance =
+  openingFloatAmount + cashSalesAmount - cashOutAmount;
+const weeklySalesTotal = 850000;
 
 function Sidebar({
   active,
@@ -129,7 +137,7 @@ function Sidebar({
             <h1 className="text-2xl font-extrabold tracking-tight text-gray-900">
               K.E<span className="text-amber-500">.</span>
             </h1>
-            <p className="text-xs text-gray-500">Popcorn Management</p>
+            <p className="text-xs text-gray-500">Business Management</p>
           </div>
 
           <button onClick={onClose} className="lg:hidden">
@@ -254,8 +262,14 @@ export default function DashboardPage() {
   const [period, setPeriod] = useState<"daily" | "monthly">("daily");
   const [active, setActive] = useState("Dashboard");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [formattedToday, setFormattedToday] = useState("Loading date...");
 
   const stats = period === "daily" ? dailyStats : monthlyStats;
+
+  useEffect(() => {
+    const { startUtc } = getKampalaDayRangeUtc();
+    setFormattedToday(formatKampalaDate(startUtc));
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#F8F9FB] text-gray-900">
@@ -305,7 +319,7 @@ export default function DashboardPage() {
           {/* Welcome section */}
           <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div>
-              <p className="text-sm text-gray-500">Monday, November 30, 2026</p>
+              <p className="text-sm text-gray-500">{formattedToday}</p>
               <h1 className="mt-1 text-2xl font-bold tracking-tight md:text-3xl">
                 Welcome back! 👋
               </h1>
@@ -411,18 +425,20 @@ export default function DashboardPage() {
               <div className="mt-7 grid gap-6 sm:grid-cols-3">
                 <div>
                   <p className="text-xs text-gray-400">Opening Float</p>
-                  <p className="mt-2 text-xl font-bold">UGX 20,000</p>
+                  <p className="mt-2 text-xl font-bold">
+                    {formatUGX(openingFloatAmount)}
+                  </p>
                 </div>
                 <div>
                   <p className="text-xs text-gray-400">Cash Sales</p>
                   <p className="mt-2 text-xl font-bold text-emerald-400">
-                    +UGX 185,000
+                    +{formatUGX(cashSalesAmount)}
                   </p>
                 </div>
                 <div>
                   <p className="text-xs text-gray-400">Cash Out</p>
                   <p className="mt-2 text-xl font-bold text-red-300">
-                    -UGX 28,000
+                    -{formatUGX(cashOutAmount)}
                   </p>
                 </div>
               </div>
@@ -433,7 +449,7 @@ export default function DashboardPage() {
                 <div>
                   <p className="text-sm text-gray-300">Expected Closing Balance</p>
                   <h2 className="mt-1 text-3xl font-bold tracking-tight">
-                    UGX 177,000
+                    {formatUGX(expectedClosingBalance)}
                   </h2>
                   <p className="mt-2 text-xs text-gray-400">
                     Opening float + cash sales - cash out
@@ -464,7 +480,7 @@ export default function DashboardPage() {
                 </div>
                 <div>
                   <p className="text-sm font-semibold">Started at 8:00 AM</p>
-                  <p className="text-xs text-gray-400">November 30, 2026</p>
+                  <p className="text-xs text-gray-400">{formattedToday}</p>
                 </div>
               </div>
 
@@ -529,7 +545,9 @@ export default function DashboardPage() {
               <div className="mt-5 flex items-center justify-between">
                 <div>
                   <p className="text-xs text-gray-400">Weekly sales total</p>
-                  <p className="mt-1 text-xl font-bold">UGX 850,000</p>
+                  <p className="mt-1 text-xl font-bold">
+                    {formatUGX(weeklySalesTotal)}
+                  </p>
                 </div>
                 <div className="flex items-center gap-1 text-xs font-semibold text-emerald-600">
                   <TrendingUp size={15} />
