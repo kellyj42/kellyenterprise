@@ -45,8 +45,8 @@ const monthlyStats = {
 
 const transactions = [
   { id: "KE-00124", product: "Large Popcorn", time: "10:42 AM", amount: 10000, status: "Completed" },
-  { id: "KE-00123", product: "Medium Popcorn", time: "10:35 AM", amount: 5000, status: "Completed" },
-  { id: "KE-00122", product: "Small Popcorn", time: "10:21 AM", amount: 2500, status: "Completed" },
+  { id: "KE-00123", product: "Medium Popcorn", time: "10:35 AM", amount: 1000, status: "Completed" },
+  { id: "KE-00122", product: "Small Popcorn", time: "10:21 AM", amount: 500, status: "Completed" },
   { id: "KE-00121", product: "Large Popcorn", time: "09:58 AM", amount: 4000, status: "Completed" },
   { id: "KE-00120", product: "Medium Popcorn", time: "09:40 AM", amount: 3000, status: "Completed" },
 ];
