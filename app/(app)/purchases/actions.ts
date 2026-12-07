@@ -1,0 +1,475 @@
+"use server";
+
+import { randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { Prisma } from "../../../generated/prisma/client";
+import {
+  purchasePaymentSchema,
+  purchaseSchema,
+  supplierSchema,
+} from "@/schemas";
+import { getSession } from "@/lib/auth";
+import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
+import { prisma } from "@/lib/prisma";
+import type { FormActionState } from "@/lib/form-action-state";
+
+function getText(formData: FormData, key: string): string {
+  const value = formData.get(key);
+  return typeof value === "string" ? value : "";
+}
+
+async function requireSession() {
+  const session = await getSession();
+  if (!session) redirect("/login");
+  return session;
+}
+
+function isSerializationConflict(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2034"
+  );
+}
+
+export async function createSupplier(
+  _previousState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  await requireSession();
+  const parsed = supplierSchema.safeParse({
+    name: getText(formData, "name"),
+    phone: getText(formData, "phone"),
+    email: getText(formData, "email"),
+    address: getText(formData, "address"),
+  });
+  if (!parsed.success) {
+    return {
+      error: true,
+      message: parsed.error.issues[0]?.message ?? "Invalid supplier details.",
+    };
+  }
+
+  await prisma.supplier.create({
+    data: {
+      name: parsed.data.name,
+      phone: parsed.data.phone || null,
+      email: parsed.data.email || null,
+      address: parsed.data.address || null,
+    },
+  });
+  revalidatePath("/purchases");
+  return { error: false, message: "Supplier added." };
+}
+
+export async function recordPurchase(
+  _previousState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const session = await requireSession();
+  let items: unknown;
+  try {
+    items = JSON.parse(getText(formData, "items"));
+  } catch {
+    return { error: true, message: "Purchase items are invalid." };
+  }
+
+  const parsed = purchaseSchema.safeParse({
+    supplierId: getText(formData, "supplierId"),
+    notes: getText(formData, "notes"),
+    amountPaid: getText(formData, "amountPaid") || "0",
+    items,
+  });
+  if (!parsed.success) {
+    return {
+      error: true,
+      message: parsed.error.issues[0]?.message ?? "Invalid purchase.",
+    };
+  }
+
+  let result: FormActionState;
+  try {
+    result = await prisma.$transaction(
+      async (tx) => {
+        const supplierId = parsed.data.supplierId || null;
+        if (supplierId) {
+          const supplier = await tx.supplier.findFirst({
+            where: { id: supplierId, isActive: true },
+            select: { id: true },
+          });
+          if (!supplier) {
+            return { error: true, message: "Choose an active supplier." };
+          }
+        }
+
+        const inventoryItems = await tx.inventoryItem.findMany({
+          where: {
+            id: { in: parsed.data.items.map((item) => item.inventoryItemId) },
+            isActive: true,
+          },
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            unitId: true,
+            currentStock: true,
+            averageUnitCost: true,
+          },
+        });
+        if (inventoryItems.length !== parsed.data.items.length) {
+          return {
+            error: true,
+            message: "Some selected inventory items are no longer active.",
+          };
+        }
+
+        const inventoryById = new Map(
+          inventoryItems.map((item) => [item.id, item])
+        );
+        const lines = parsed.data.items.map((item) => {
+          const inventoryItem = inventoryById.get(item.inventoryItemId);
+          if (!inventoryItem) return null;
+
+          const quantity = new Prisma.Decimal(item.quantity);
+          const unitCost = new Prisma.Decimal(item.unitCost);
+          return {
+            inventoryItem,
+            quantity,
+            unitCost,
+            lineTotal: quantity.times(unitCost).toDecimalPlaces(2),
+          };
+        });
+        if (lines.some((line) => line === null)) {
+          return { error: true, message: "Invalid inventory item in purchase." };
+        }
+        const validLines = lines.filter((line) => line !== null);
+        const totalAmount = validLines.reduce(
+          (total, line) => total.plus(line.lineTotal),
+          new Prisma.Decimal(0)
+        );
+        const amountPaid = new Prisma.Decimal(parsed.data.amountPaid);
+        if (amountPaid.greaterThan(totalAmount)) {
+          return {
+            error: true,
+            message: "Amount paid cannot exceed the purchase total.",
+          };
+        }
+
+        let cashSession: { id: string } | null = null;
+        let cashBalance: Prisma.Decimal | null = null;
+        if (amountPaid.greaterThan(0)) {
+          cashSession = await tx.cashSession.findFirst({
+            where: { status: "OPEN" },
+            orderBy: { openedAt: "desc" },
+            select: { id: true },
+          });
+          if (!cashSession) {
+            return {
+              error: true,
+              message: "Open a cash session before paying for this purchase.",
+            };
+          }
+          const movementTotal = await tx.cashMovement.aggregate({
+            where: { cashSessionId: cashSession.id },
+            _sum: { amount: true },
+          });
+          cashBalance = movementTotal._sum.amount ?? new Prisma.Decimal(0);
+          if (amountPaid.greaterThan(cashBalance)) {
+            return {
+              error: true,
+              message: "Cash paid cannot exceed the current session balance.",
+            };
+          }
+        }
+
+        const purchaseNumber = `PUR-${randomUUID()
+          .slice(0, 8)
+          .toUpperCase()}`;
+        const purchase = await tx.purchase.create({
+          data: {
+            purchaseNumber,
+            supplierId,
+            totalAmount,
+            amountPaid,
+            paymentStatus: amountPaid.isZero()
+              ? "UNPAID"
+              : amountPaid.equals(totalAmount)
+                ? "PAID"
+                : "PARTIAL",
+            notes: parsed.data.notes || null,
+            createdById: session.userId,
+            items: {
+              create: validLines.map((line) => ({
+                inventoryItemId: line.inventoryItem.id,
+                unitId: line.inventoryItem.unitId,
+                quantity: line.quantity,
+                unitCost: line.unitCost,
+                lineTotal: line.lineTotal,
+              })),
+            },
+          },
+          select: { id: true },
+        });
+
+        for (const line of validLines) {
+          const stockAfter = line.inventoryItem.currentStock.plus(line.quantity);
+          const newAverageCost = stockAfter.isZero()
+            ? line.unitCost
+            : line.inventoryItem.currentStock
+                .times(line.inventoryItem.averageUnitCost)
+                .plus(line.quantity.times(line.unitCost))
+                .dividedBy(stockAfter)
+                .toDecimalPlaces(4);
+          await tx.inventoryItem.update({
+            where: { id: line.inventoryItem.id },
+            data: {
+              currentStock: stockAfter,
+              averageUnitCost: newAverageCost,
+            },
+          });
+          await tx.stockMovement.create({
+            data: {
+              inventoryItemId: line.inventoryItem.id,
+              type: "PURCHASE_RECEIPT",
+              quantityChange: line.quantity,
+              balanceAfter: stockAfter,
+              unitCost: line.unitCost,
+              totalCost: line.lineTotal,
+              referenceType: "PURCHASE",
+              referenceId: purchase.id,
+              createdById: session.userId,
+            },
+          });
+        }
+
+        if (cashSession && cashBalance) {
+          const newCashBalance = cashBalance.minus(amountPaid);
+          await tx.cashMovement.create({
+            data: {
+              cashSessionId: cashSession.id,
+              type: "SUPPLIER_PAYMENT_OUT",
+              amount: amountPaid.negated(),
+              description: `Payment for ${purchaseNumber}`,
+              referenceType: "PURCHASE",
+              referenceId: purchase.id,
+              createdById: session.userId,
+            },
+          });
+          await tx.cashSession.update({
+            where: { id: cashSession.id },
+            data: { expectedClosingCash: newCashBalance },
+          });
+        }
+
+        const inventoryCostByAccount = new Map<string, Prisma.Decimal>();
+        for (const line of validLines) {
+          const accountCode =
+            line.inventoryItem.type === "RAW_MATERIAL" ? "1100" : "1200";
+          inventoryCostByAccount.set(
+            accountCode,
+            (inventoryCostByAccount.get(accountCode) ?? new Prisma.Decimal(0))
+              .plus(line.lineTotal)
+          );
+        }
+
+        const purchaseJournalLines = [...inventoryCostByAccount].map(
+          ([accountCode, amount]) => ({
+            accountCode,
+            debit: amount,
+            credit: new Prisma.Decimal(0),
+          })
+        );
+        if (amountPaid.greaterThan(0)) {
+          purchaseJournalLines.push({
+            accountCode: "1000",
+            debit: new Prisma.Decimal(0),
+            credit: amountPaid,
+          });
+        }
+        const amountPayable = totalAmount.minus(amountPaid);
+        if (amountPayable.greaterThan(0)) {
+          purchaseJournalLines.push({
+            accountCode: "2000",
+            debit: new Prisma.Decimal(0),
+            credit: amountPayable,
+          });
+        }
+
+        const journalEntryId = await postJournalEntry(tx, {
+          description: `Purchase ${purchaseNumber}`,
+          sourceType: "PURCHASE",
+          sourceId: purchase.id,
+          idempotencyKey: `purchase:${purchase.id}`,
+          createdById: session.userId,
+          lines: purchaseJournalLines,
+        });
+        await tx.purchase.update({
+          where: { id: purchase.id },
+          data: { journalEntryId },
+        });
+
+        return {
+          error: false,
+          message: `Purchase ${purchaseNumber} recorded.`,
+        };
+      },
+      { isolationLevel: "Serializable" }
+    );
+  } catch (error) {
+    if (isSerializationConflict(error)) {
+      return {
+        error: true,
+        message: "Stock or cash changed during this purchase. Please try again.",
+      };
+    }
+    throw error;
+  }
+
+  if (!result.error) {
+    revalidatePath("/purchases");
+    revalidatePath("/inventory");
+    revalidatePath("/cash");
+    revalidatePath("/pos");
+  }
+  return result;
+}
+
+export async function recordPurchasePayment(
+  _previousState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const session = await requireSession();
+  const parsed = purchasePaymentSchema.safeParse({
+    purchaseId: getText(formData, "purchaseId"),
+    amount: getText(formData, "amount"),
+  });
+  if (!parsed.success) {
+    return {
+      error: true,
+      message: parsed.error.issues[0]?.message ?? "Invalid supplier payment.",
+    };
+  }
+
+  let result: FormActionState;
+  try {
+    result = await prisma.$transaction(
+      async (tx) => {
+        const purchase = await tx.purchase.findUnique({
+          where: { id: parsed.data.purchaseId },
+          select: {
+            id: true,
+            purchaseNumber: true,
+            totalAmount: true,
+            amountPaid: true,
+          },
+        });
+        if (!purchase) {
+          return { error: true, message: "Purchase not found." };
+        }
+
+        const amount = new Prisma.Decimal(parsed.data.amount);
+        const amountRemaining = purchase.totalAmount.minus(purchase.amountPaid);
+        if (amount.greaterThan(amountRemaining)) {
+          return {
+            error: true,
+            message: "Payment cannot exceed the remaining purchase balance.",
+          };
+        }
+
+        const cashSession = await tx.cashSession.findFirst({
+          where: { status: "OPEN" },
+          orderBy: { openedAt: "desc" },
+          select: { id: true },
+        });
+        if (!cashSession) {
+          return {
+            error: true,
+            message: "Open a cash session before paying a supplier.",
+          };
+        }
+
+        const movementTotal = await tx.cashMovement.aggregate({
+          where: { cashSessionId: cashSession.id },
+          _sum: { amount: true },
+        });
+        const cashBalance = movementTotal._sum.amount ?? new Prisma.Decimal(0);
+        if (amount.greaterThan(cashBalance)) {
+          return {
+            error: true,
+            message: "Payment cannot exceed the current session cash balance.",
+          };
+        }
+
+        const updatedAmountPaid = purchase.amountPaid.plus(amount);
+        await tx.purchase.update({
+          where: { id: purchase.id },
+          data: {
+            amountPaid: updatedAmountPaid,
+            paymentStatus: updatedAmountPaid.equals(purchase.totalAmount)
+              ? "PAID"
+              : "PARTIAL",
+          },
+        });
+        const cashMovement = await tx.cashMovement.create({
+          data: {
+            cashSessionId: cashSession.id,
+            type: "SUPPLIER_PAYMENT_OUT",
+            amount: amount.negated(),
+            description: `Payment for ${purchase.purchaseNumber}`,
+            referenceType: "PURCHASE",
+            referenceId: purchase.id,
+            createdById: session.userId,
+          },
+          select: { id: true },
+        });
+        const journalEntryId = await postJournalEntry(tx, {
+          description: `Supplier payment for ${purchase.purchaseNumber}`,
+          sourceType: "CASH_MOVEMENT",
+          sourceId: cashMovement.id,
+          idempotencyKey: `cash-movement:${cashMovement.id}`,
+          createdById: session.userId,
+          lines: [
+            {
+              accountCode: "2000",
+              debit: amount,
+              credit: new Prisma.Decimal(0),
+            },
+            {
+              accountCode: "1000",
+              debit: new Prisma.Decimal(0),
+              credit: amount,
+            },
+          ],
+        });
+        await tx.cashMovement.update({
+          where: { id: cashMovement.id },
+          data: { journalEntryId },
+        });
+        await tx.cashSession.update({
+          where: { id: cashSession.id },
+          data: { expectedClosingCash: cashBalance.minus(amount) },
+        });
+
+        return {
+          error: false,
+          message: `Payment for ${purchase.purchaseNumber} recorded.`,
+        };
+      },
+      { isolationLevel: "Serializable" }
+    );
+  } catch (error) {
+    if (isSerializationConflict(error)) {
+      return {
+        error: true,
+        message: "Purchase or cash changed during payment. Refresh and retry.",
+      };
+    }
+    throw error;
+  }
+
+  if (!result.error) {
+    revalidatePath("/purchases");
+    revalidatePath("/cash");
+  }
+  return result;
+}
