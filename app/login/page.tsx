@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import {
   ArrowRight,
   BarChart3,
@@ -8,7 +8,8 @@ import {
   LockKeyhole,
   ShieldCheck,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { getSafeLoginDestination } from "@/lib/login-destination";
 
 type LoadingStage = "verifying" | "dashboard" | null;
 
@@ -64,6 +65,28 @@ function LoadingScreen({ stage }: { stage: Exclude<LoadingStage, null> }) {
   );
 }
 
+function LoginQueryError() {
+  const searchParams = useSearchParams();
+  const errorCode = searchParams.get("error");
+  const message =
+    errorCode === "invalid"
+      ? "Invalid email or password"
+      : errorCode === "unavailable"
+        ? "Sign in is temporarily unavailable. Please try again."
+        : null;
+
+  if (!message) return null;
+
+  return (
+    <p
+      role="alert"
+      className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+    >
+      {message}
+    </p>
+  );
+}
+
 export default function LoginPage() {
   const router = useRouter();
 
@@ -71,6 +94,21 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loadingStage, setLoadingStage] = useState<LoadingStage>(null);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const hadCredentials =
+      url.searchParams.has("email") || url.searchParams.has("password");
+    if (hadCredentials) {
+      url.searchParams.delete("email");
+      url.searchParams.delete("password");
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${url.pathname}${url.search}${url.hash}`
+      );
+    }
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -93,15 +131,7 @@ export default function LoginPage() {
 
       setLoadingStage("dashboard");
       const destination = new URLSearchParams(window.location.search).get("from");
-      const safeDestination =
-        destination &&
-        destination.startsWith("/") &&
-        !destination.startsWith("//") &&
-        destination !== "/login" &&
-        destination !== "/"
-          ? destination
-          : "/dashboard";
-      router.replace(safeDestination);
+      router.replace(getSafeLoginDestination(destination));
       router.refresh();
     } catch {
       setError("Network error while signing in. Check your connection and try again.");
@@ -192,7 +222,12 @@ export default function LoginPage() {
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-5">
+            <form
+              action="/api/auth/login"
+              method="post"
+              onSubmit={handleSubmit}
+              className="space-y-5"
+            >
               <div>
                 <label
                   htmlFor="email"
@@ -232,6 +267,10 @@ export default function LoginPage() {
                   placeholder="Enter your password"
                 />
               </div>
+
+              <Suspense fallback={null}>
+                <LoginQueryError />
+              </Suspense>
 
               {error && (
                 <p

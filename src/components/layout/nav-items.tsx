@@ -28,10 +28,10 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Inventory", href: "/inventory", icon: Boxes, available: true },
   { label: "Production", href: "/production", icon: Factory, available: true },
   { label: "Purchasing", href: "/purchases", icon: Truck, available: true },
-  { label: "Expenses", href: "/expenses", icon: Receipt, available: false },
+  { label: "Expenses", href: "/expenses", icon: Receipt, available: true },
   { label: "Cash & Shifts", href: "/cash", icon: Wallet, available: true },
   { label: "Accounting", href: "/accounting", icon: BookOpen, available: false },
-  { label: "Reports", href: "/reports", icon: BarChart3, available: false },
+  { label: "Reports", href: "/reports", icon: BarChart3, available: true },
   { label: "Users", href: "/users", icon: Users, available: true },
   { label: "Settings", href: "/settings", icon: Settings, available: false },
 ];
