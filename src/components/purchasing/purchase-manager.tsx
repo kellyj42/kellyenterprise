@@ -9,9 +9,12 @@ import {
   createSupplier,
   recordPurchasePayment,
   recordPurchase,
+  setSupplierActive,
+  updateSupplier,
 } from "../../../app/(app)/purchases/actions";
 import { formatUGX } from "@/lib/currency";
 import { initialFormActionState } from "@/lib/form-action-state";
+import { getUnitConversionFactor } from "@/lib/units/conversion";
 
 interface InventoryOption {
   id: string;
@@ -19,22 +22,26 @@ interface InventoryOption {
   sku: string;
   currentStock: string;
   averageUnitCost: string;
-  unit: { symbol: string };
+  unit: { id: string; symbol: string };
 }
 
 interface PurchaseLine {
   inventoryItemId: string;
+  unitId: string;
   quantity: string;
   unitCost: string;
 }
 
 interface PurchaseManagerProps {
   inventory: InventoryOption[];
+  units: Array<{ id: string; name: string; symbol: string }>;
   suppliers: Array<{
     id: string;
     name: string;
     phone: string | null;
     email: string | null;
+    address: string | null;
+    isActive: boolean;
   }>;
   hasOpenSession: boolean;
   purchases: Array<{
@@ -111,6 +118,7 @@ function PurchasePaymentForm({
 
 export function PurchaseManager({
   inventory,
+  units,
   suppliers,
   hasOpenSession,
   purchases,
@@ -119,6 +127,21 @@ export function PurchaseManager({
     createSupplier,
     initialFormActionState
   );
+  const [showInactiveSuppliers, setShowInactiveSuppliers] = useState(false);
+  const [editingSupplier, setEditingSupplier] =
+    useState<PurchaseManagerProps["suppliers"][number] | null>(null);
+  const [supplierUpdateState, supplierUpdateAction, supplierUpdatePending] =
+    useActionState(
+      async (
+        previousState: typeof initialFormActionState,
+        formData: FormData
+      ) => {
+        const result = await updateSupplier(previousState, formData);
+        if (!result.error) setEditingSupplier(null);
+        return result;
+      },
+      initialFormActionState
+    );
   const [lines, setLines] = useState<PurchaseLine[]>([]);
   const [selectedItemId, setSelectedItemId] = useState("");
   const [amountPaid, setAmountPaid] = useState("0");
@@ -136,11 +159,29 @@ export function PurchaseManager({
   const inventoryById = new Map(
     inventory.map((item) => [item.id, item])
   );
+  const activeSuppliers = suppliers.filter((supplier) => supplier.isActive);
+  const visibleSuppliers = suppliers.filter(
+    (supplier) => supplier.isActive !== showInactiveSuppliers
+  );
+  const activeSupplierCount = activeSuppliers.length;
   const total = lines.reduce(
     (sum, line) =>
       sum + Number(line.quantity || 0) * Number(line.unitCost || 0),
     0
   );
+  const paidCents =
+    amountPaid === "" || !Number.isFinite(Number(amountPaid))
+      ? null
+      : Math.round(Number(amountPaid) * 100);
+  const totalCents = Math.round(total * 100);
+  const paymentPreviewStyle =
+    paidCents === null
+      ? "border-gray-200 bg-gray-50 text-gray-700"
+      : paidCents > totalCents
+        ? "border-red-200 bg-red-50 text-red-800"
+        : paidCents === totalCents && totalCents > 0
+          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+          : "border-amber-200 bg-amber-50 text-amber-900";
 
   function addLine() {
     if (
@@ -156,10 +197,35 @@ export function PurchaseManager({
       ...current,
       {
         inventoryItemId: item.id,
+        unitId: item.unit.id,
         quantity: "1",
         unitCost: item.averageUnitCost,
       },
     ]);
+  }
+
+  function changeLineUnit(inventoryItemId: string, unitId: string) {
+    const item = inventoryById.get(inventoryItemId);
+    const selectedUnit = units.find((unit) => unit.id === unitId);
+    if (!item || !selectedUnit) return;
+
+    setLines((current) =>
+      current.map((line) => {
+        if (line.inventoryItemId !== inventoryItemId) return line;
+        const currentUnit = units.find((unit) => unit.id === line.unitId);
+        const conversionFactor = currentUnit
+          ? getUnitConversionFactor(selectedUnit.symbol, currentUnit.symbol)
+          : null;
+        if (!conversionFactor) return line;
+        return {
+          ...line,
+          unitId,
+          unitCost: (
+            Number(line.unitCost) * Number(conversionFactor)
+          ).toFixed(4),
+        };
+      })
+    );
   }
 
   function updateLine(
@@ -182,7 +248,7 @@ export function PurchaseManager({
         <Card>
           <CardHeader
             title="Record a purchase"
-            description="Received quantities and updated average costs are recorded in stock history."
+            description="Enter quantities and unit cost in the purchase unit; stock and average costs are converted to the inventory unit."
           />
           {inventory.length === 0 ? (
             <p className="text-sm text-gray-500">
@@ -242,10 +308,20 @@ export function PurchaseManager({
                   {lines.map((line) => {
                     const item = inventoryById.get(line.inventoryItemId);
                     if (!item) return null;
+                    const selectedUnit = units.find(
+                      (unit) => unit.id === line.unitId
+                    );
+                    const compatibleUnits = units.filter(
+                      (unit) =>
+                        getUnitConversionFactor(
+                          unit.symbol,
+                          item.unit.symbol
+                        ) !== null
+                    );
                     return (
                       <div
                         key={item.id}
-                        className="grid gap-3 rounded-xl border border-gray-200 p-4 sm:grid-cols-[minmax(0,1fr)_7rem_8rem_auto]"
+                        className="grid gap-3 rounded-xl border border-gray-200 p-4 sm:grid-cols-[minmax(0,1fr)_8rem_7rem_8rem_auto]"
                       >
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-gray-900">
@@ -256,9 +332,31 @@ export function PurchaseManager({
                             {item.unit.symbol}
                           </p>
                         </div>
+                        <div>
+                          <label
+                            htmlFor={`purchase-unit-${item.id}`}
+                            className="mb-1 block text-xs font-semibold text-gray-700"
+                          >
+                            Purchase unit
+                          </label>
+                          <select
+                            id={`purchase-unit-${item.id}`}
+                            value={line.unitId}
+                            onChange={(event) =>
+                              changeLineUnit(item.id, event.target.value)
+                            }
+                            className="w-full rounded-xl border border-gray-300 bg-white px-2 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                          >
+                            {compatibleUnits.map((unit) => (
+                              <option key={unit.id} value={unit.id}>
+                                {unit.symbol}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                         <Input
                           id={`purchase-quantity-${item.id}`}
-                          aria-label={`Purchase quantity for ${item.name}`}
+                          label={`Quantity (${selectedUnit?.symbol ?? item.unit.symbol})`}
                           type="number"
                           min="0.0001"
                           step="0.0001"
@@ -273,7 +371,7 @@ export function PurchaseManager({
                         />
                         <Input
                           id={`purchase-cost-${item.id}`}
-                          aria-label={`Unit cost for ${item.name}`}
+                          label={`Cost / ${selectedUnit?.symbol ?? item.unit.symbol}`}
                           type="number"
                           min="0.0001"
                           step="0.0001"
@@ -301,12 +399,19 @@ export function PurchaseManager({
                         >
                           Remove
                         </button>
-                        <p className="text-right text-xs text-gray-500 sm:col-span-4">
+                        <p className="text-right text-xs text-gray-500 sm:col-span-5">
                           Line total:{" "}
                           {formatUGX(
                             Number(line.quantity || 0) *
                               Number(line.unitCost || 0)
                           )}
+                          {selectedUnit &&
+                            selectedUnit.symbol !== item.unit.symbol && (
+                              <span>
+                                {" "}
+                                · Stock received in {item.unit.symbol}
+                              </span>
+                            )}
                         </p>
                       </div>
                     );
@@ -329,7 +434,7 @@ export function PurchaseManager({
                     className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
                   >
                     <option value="">No supplier selected</option>
-                    {suppliers.map((supplier) => (
+                    {activeSuppliers.map((supplier) => (
                       <option key={supplier.id} value={supplier.id}>
                         {supplier.name}
                       </option>
@@ -347,6 +452,32 @@ export function PurchaseManager({
                   onChange={(event) => setAmountPaid(event.target.value)}
                   required
                 />
+              </div>
+              <div
+                aria-live="polite"
+                className={`rounded-xl border p-3 text-sm ${paymentPreviewStyle}`}
+              >
+                {totalCents === 0 ? (
+                  <p>Add purchase items to calculate the supplier balance.</p>
+                ) : paidCents === null ? (
+                  <p>Enter the payment amount to see the remaining balance.</p>
+                ) : paidCents > totalCents ? (
+                  <p className="font-semibold">
+                    Payment is more than the purchase total. Reduce the amount
+                    paid.
+                  </p>
+                ) : paidCents === totalCents && totalCents > 0 ? (
+                  <p className="font-semibold">
+                    Paid in full: {formatUGX((paidCents / 100).toFixed(2))}
+                  </p>
+                ) : (
+                  <p>
+                    Supplier balance after this payment:{" "}
+                    <span className="font-bold">
+                      {formatUGX(((totalCents - paidCents) / 100).toFixed(2))}
+                    </span>
+                  </p>
+                )}
               </div>
               {!hasOpenSession && (
                 <p className="text-xs text-amber-800">
@@ -431,23 +562,184 @@ export function PurchaseManager({
               error={supplierState.error}
               message={supplierState.message}
             />
-            <div className="border-t border-gray-100 pt-3">
-              <p className="text-xs font-semibold text-gray-700">
-                {suppliers.length} active supplier
-                {suppliers.length === 1 ? "" : "s"}
-              </p>
-              {suppliers.length > 0 && (
-                <p className="mt-1 text-xs text-gray-500">
-                  {suppliers
-                    .slice(0, 4)
-                    .map((supplier) => supplier.name)
-                    .join(", ")}
-                </p>
-              )}
-            </div>
           </form>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader
+          title="Supplier directory"
+          description={`${visibleSuppliers.length} ${showInactiveSuppliers ? "deactivated" : "active"} supplier${visibleSuppliers.length === 1 ? "" : "s"}`}
+          action={
+            <div
+              aria-label="Filter suppliers by status"
+              className="inline-flex rounded-xl bg-gray-100 p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={!showInactiveSuppliers}
+                onClick={() => setShowInactiveSuppliers(false)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  showInactiveSuppliers
+                    ? "text-gray-600 hover:text-gray-900"
+                    : "bg-white text-gray-900 shadow-sm"
+                }`}
+              >
+                Active ({activeSupplierCount})
+              </button>
+              <button
+                type="button"
+                aria-pressed={showInactiveSuppliers}
+                onClick={() => setShowInactiveSuppliers(true)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  showInactiveSuppliers
+                    ? "bg-white text-gray-900 shadow-sm"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                Deactivated ({suppliers.length - activeSupplierCount})
+              </button>
+            </div>
+          }
+        />
+        {editingSupplier && (
+          <form
+            key={editingSupplier.id}
+            action={supplierUpdateAction}
+            className="mb-5 grid gap-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 sm:grid-cols-2"
+          >
+            <input type="hidden" name="id" value={editingSupplier.id} />
+            <div className="sm:col-span-2">
+              <h3 className="text-sm font-bold text-gray-900">
+                Edit {editingSupplier.name}
+              </h3>
+            </div>
+            <Input
+              id="editSupplierName"
+              name="name"
+              label="Supplier name"
+              required
+              minLength={2}
+              maxLength={100}
+              defaultValue={editingSupplier.name}
+            />
+            <Input
+              id="editSupplierPhone"
+              name="phone"
+              label="Phone (optional)"
+              maxLength={40}
+              defaultValue={editingSupplier.phone ?? ""}
+            />
+            <Input
+              id="editSupplierEmail"
+              name="email"
+              label="Email (optional)"
+              type="email"
+              maxLength={254}
+              defaultValue={editingSupplier.email ?? ""}
+            />
+            <Input
+              id="editSupplierAddress"
+              name="address"
+              label="Address (optional)"
+              maxLength={250}
+              defaultValue={editingSupplier.address ?? ""}
+            />
+            <div className="flex flex-wrap gap-2 sm:col-span-2">
+              <Button type="submit" disabled={supplierUpdatePending}>
+                {supplierUpdatePending ? "Saving..." : "Save supplier"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditingSupplier(null)}
+              >
+                Cancel
+              </Button>
+              <ActionMessage
+                error={supplierUpdateState.error}
+                message={supplierUpdateState.message}
+              />
+            </div>
+          </form>
+        )}
+        {visibleSuppliers.length === 0 ? (
+          <p className="py-8 text-center text-sm text-gray-500">
+            {showInactiveSuppliers
+              ? "No deactivated suppliers."
+              : "No active suppliers yet. Add your first supplier above."}
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[700px] text-left">
+              <thead className="bg-gray-50 text-xs uppercase tracking-wider text-gray-500">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Supplier</th>
+                  <th className="px-4 py-3 font-semibold">Phone</th>
+                  <th className="px-4 py-3 font-semibold">Email</th>
+                  <th className="px-4 py-3 font-semibold">Address</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {visibleSuppliers.map((supplier) => (
+                  <tr key={supplier.id}>
+                    <td className="px-4 py-3 text-sm font-semibold text-gray-900">
+                      {supplier.name}
+                    </td>
+                    <td className="px-4 py-3 text-sm text-gray-600">
+                      {supplier.phone ?? "—"}
+                    </td>
+                    <td className="px-4 py-3 text-sm text-gray-600">
+                      {supplier.email ?? "—"}
+                    </td>
+                    <td className="px-4 py-3 text-sm text-gray-600">
+                      {supplier.address ?? "—"}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge tone={supplier.isActive ? "success" : "neutral"}>
+                        {supplier.isActive ? "Active" : "Inactive"}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setEditingSupplier(supplier)}
+                        >
+                          Edit
+                        </Button>
+                        <form action={setSupplierActive}>
+                          <input
+                            type="hidden"
+                            name="id"
+                            value={supplier.id}
+                          />
+                          <input
+                            type="hidden"
+                            name="isActive"
+                            value={String(!supplier.isActive)}
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant={supplier.isActive ? "outline" : "secondary"}
+                          >
+                            {supplier.isActive ? "Deactivate" : "Activate"}
+                          </Button>
+                        </form>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
 
       <Card>
         <CardHeader

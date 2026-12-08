@@ -8,6 +8,7 @@ import { productionBatchSchema, recipeSchema } from "@/schemas";
 import { getSession } from "@/lib/auth";
 import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
 import { prisma } from "@/lib/prisma";
+import { getUnitConversionFactor } from "@/lib/units/conversion";
 import type { FormActionState } from "@/lib/form-action-state";
 
 function getText(formData: FormData, key: string): string {
@@ -84,12 +85,46 @@ export async function createRecipe(
             type: "RAW_MATERIAL",
             isActive: true,
           },
-          select: { id: true, unitId: true },
+          select: {
+            id: true,
+            unitId: true,
+            unit: { select: { symbol: true } },
+          },
         });
         if (ingredients.length !== parsed.data.items.length) {
           return {
             error: true,
             message: "Choose active raw-material inventory items only.",
+          };
+        }
+
+        const recipeUnits = await tx.unitOfMeasure.findMany({
+          where: {
+            id: { in: [...new Set(parsed.data.items.map((item) => item.unitId))] },
+          },
+          select: { id: true, symbol: true },
+        });
+        const recipeUnitById = new Map(
+          recipeUnits.map((unit) => [unit.id, unit])
+        );
+        const incompatibleIngredient = parsed.data.items.find((recipeItem) => {
+          const ingredient = ingredients.find(
+            (entry) => entry.id === recipeItem.inventoryItemId
+          );
+          const recipeUnit = recipeUnitById.get(recipeItem.unitId);
+          return (
+            !ingredient ||
+            !recipeUnit ||
+            getUnitConversionFactor(
+              recipeUnit.symbol,
+              ingredient.unit.symbol
+            ) === null
+          );
+        });
+        if (incompatibleIngredient) {
+          return {
+            error: true,
+            message: "Choose a recipe unit compatible with each ingredient's stock unit.",
           };
         }
 
@@ -116,12 +151,12 @@ export async function createRecipe(
                 const ingredient = ingredients.find(
                   (entry) => entry.id === item.inventoryItemId
                 );
-                if (!ingredient) {
+                if (!ingredient || !recipeUnitById.has(item.unitId)) {
                   throw new Error("Recipe ingredient validation failed.");
                 }
                 return {
                   inventoryItemId: ingredient.id,
-                  unitId: ingredient.unitId,
+                  unitId: item.unitId,
                   quantity: new Prisma.Decimal(item.quantity),
                 };
               }),
@@ -205,6 +240,7 @@ export async function recordProductionBatch(
               select: {
                 quantity: true,
                 unitId: true,
+                unit: { select: { symbol: true } },
                 inventoryItem: {
                   select: {
                     id: true,
@@ -212,6 +248,7 @@ export async function recordProductionBatch(
                     currentStock: true,
                     averageUnitCost: true,
                     isActive: true,
+                    unit: { select: { symbol: true } },
                   },
                 },
               },
@@ -245,6 +282,19 @@ export async function recordProductionBatch(
 
         const plannedQty = new Prisma.Decimal(parsed.data.plannedQty);
         const actualQty = new Prisma.Decimal(parsed.data.actualQty);
+        const incompatibleRecipeItem = recipe.items.find(
+          (item) =>
+            getUnitConversionFactor(
+              item.unit.symbol,
+              item.inventoryItem.unit.symbol
+            ) === null
+        );
+        if (incompatibleRecipeItem) {
+          return {
+            error: true,
+            message: `Recipe unit is incompatible with stock unit for ${incompatibleRecipeItem.inventoryItem.name}.`,
+          };
+        }
         const productionRatio = actualQty.dividedBy(recipe.yieldQty);
         const plannedRatio = plannedQty.dividedBy(recipe.yieldQty);
         const consumptionRatio = plannedQty.greaterThan(actualQty)
@@ -257,21 +307,33 @@ export async function recordProductionBatch(
           const actualConsumption = item.quantity
             .times(consumptionRatio)
             .toDecimalPlaces(4);
+          const conversionFactor = new Prisma.Decimal(
+            getUnitConversionFactor(
+              item.unit.symbol,
+              item.inventoryItem.unit.symbol
+            ) ?? "0"
+          );
+          const stockConsumption = actualConsumption
+            .times(conversionFactor)
+            .toDecimalPlaces(4);
           const wastageQty = actualConsumption.greaterThan(expectedQty)
             ? actualConsumption.minus(expectedQty)
             : new Prisma.Decimal(0);
           const totalCost = item.inventoryItem.averageUnitCost
-            .times(actualConsumption)
+            .times(stockConsumption)
             .toDecimalPlaces(2);
+          const recipeUnitCost = item.inventoryItem.averageUnitCost
+            .times(conversionFactor)
+            .toDecimalPlaces(4);
           return {
             item,
             expectedQty,
             actualConsumption,
+            stockConsumption,
             wastageQty,
+            recipeUnitCost,
             totalCost,
-            balanceAfter: item.inventoryItem.currentStock.minus(
-              actualConsumption
-            ),
+            balanceAfter: item.inventoryItem.currentStock.minus(stockConsumption),
           };
         });
         const insufficient = consumptionLines.find((line) =>
@@ -322,7 +384,7 @@ export async function recordProductionBatch(
                 expectedQty: line.expectedQty,
                 actualQty: line.actualConsumption,
                 wastageQty: line.wastageQty,
-                unitCost: line.item.inventoryItem.averageUnitCost,
+                unitCost: line.recipeUnitCost,
                 totalCost: line.totalCost,
               })),
             },
@@ -339,7 +401,7 @@ export async function recordProductionBatch(
             data: {
               inventoryItemId: line.item.inventoryItem.id,
               type: "PRODUCTION_CONSUMPTION",
-              quantityChange: line.actualConsumption.negated(),
+              quantityChange: line.stockConsumption.negated(),
               balanceAfter: line.balanceAfter,
               unitCost: line.item.inventoryItem.averageUnitCost,
               totalCost: line.totalCost,

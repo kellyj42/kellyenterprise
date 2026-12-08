@@ -85,6 +85,8 @@ export default async function ReportsPage({
     previousSales,
     purchases,
     outstandingPurchases,
+    supplierBalances,
+    suppliers,
     expenses,
     previousExpenses,
     production,
@@ -121,6 +123,14 @@ export default async function ReportsPage({
         where: { paymentStatus: { in: ["UNPAID", "PARTIAL"] } },
         _sum: { totalAmount: true, amountPaid: true },
         _count: { _all: true },
+      }),
+      prisma.purchase.groupBy({
+        by: ["supplierId"],
+        where: { paymentStatus: { in: ["UNPAID", "PARTIAL"] } },
+        _sum: { totalAmount: true, amountPaid: true },
+      }),
+      prisma.supplier.findMany({
+        select: { id: true, name: true },
       }),
       prisma.expense.aggregate({
         where: { expenseDate: range },
@@ -250,6 +260,19 @@ export default async function ReportsPage({
   const categoryById = new Map(
     expenseCategories.map((category) => [category.id, category.name])
   );
+  const supplierById = new Map(suppliers.map((supplier) => [supplier.id, supplier.name]));
+  const supplierOutstanding = supplierBalances
+    .map((group) => ({
+      id: group.supplierId ?? "unassigned",
+      name: group.supplierId
+        ? supplierById.get(group.supplierId) ?? "Unknown supplier"
+        : "Supplier not recorded",
+      balance: (group._sum.totalAmount ?? new Prisma.Decimal(0)).minus(
+        group._sum.amountPaid ?? new Prisma.Decimal(0)
+      ),
+    }))
+    .filter((group) => group.balance.greaterThan(0))
+    .sort((left, right) => right.balance.comparedTo(left.balance));
   const revenue = sales._sum.totalAmount ?? new Prisma.Decimal(0);
   const costOfGoods = sales._sum.totalCogs ?? new Prisma.Decimal(0);
   const expenseTotal = expenses._sum.amount ?? new Prisma.Decimal(0);
@@ -451,6 +474,26 @@ export default async function ReportsPage({
             {outstandingPurchases._count._all} purchase
             {outstandingPurchases._count._all === 1 ? "" : "s"} with a balance
           </p>
+          {supplierOutstanding.length > 0 && (
+            <div className="mt-4 border-t border-gray-100 pt-3">
+              <p className="mb-2 text-xs font-semibold text-gray-700">
+                Outstanding by supplier
+              </p>
+              <div className="space-y-2">
+                {supplierOutstanding.map((group) => (
+                    <div
+                      key={group.id}
+                      className="flex items-center justify-between gap-3 text-sm"
+                    >
+                      <span className="truncate text-gray-700">{group.name}</span>
+                      <span className="shrink-0 font-semibold text-gray-900">
+                        {formatUGX(group.balance.toString())}
+                      </span>
+                    </div>
+                ))}
+              </div>
+            </div>
+          )}
         </Card>
         <Card>
           <CardHeader

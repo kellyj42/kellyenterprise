@@ -28,7 +28,7 @@ export default function PurchasesPage() {
 async function PurchaseData() {
   await connection();
 
-  const [inventory, suppliers, cashSession, purchases] = await Promise.all([
+  const [inventory, units, suppliers, cashSession, purchases] = await Promise.all([
     prisma.inventoryItem.findMany({
       where: { isActive: true },
       orderBy: { name: "asc" },
@@ -38,13 +38,23 @@ async function PurchaseData() {
         sku: true,
         currentStock: true,
         averageUnitCost: true,
-        unit: { select: { symbol: true } },
+        unit: { select: { id: true, symbol: true } },
       },
     }),
-    prisma.supplier.findMany({
-      where: { isActive: true },
+    prisma.unitOfMeasure.findMany({
       orderBy: { name: "asc" },
-      select: { id: true, name: true, phone: true, email: true },
+      select: { id: true, name: true, symbol: true },
+    }),
+    prisma.supplier.findMany({
+      orderBy: { name: "asc" },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        email: true,
+        address: true,
+        isActive: true,
+      },
     }),
     prisma.cashSession.findFirst({
       where: { status: "OPEN" },
@@ -74,6 +84,7 @@ async function PurchaseData() {
         currentStock: item.currentStock.toString(),
         averageUnitCost: item.averageUnitCost.toString(),
       }))}
+      units={units}
       suppliers={suppliers}
       hasOpenSession={Boolean(cashSession)}
       purchases={purchases.map((purchase) => ({

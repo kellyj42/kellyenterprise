@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
@@ -9,6 +9,7 @@ import {
   createCategory,
   createProduct,
   setProductActive,
+  updateProduct,
 } from "../../../app/(app)/products/actions";
 import { initialFormActionState } from "@/lib/form-action-state";
 
@@ -21,6 +22,7 @@ interface ProductCatalogProps {
     size: string | null;
     sellingPrice: string;
     isActive: boolean;
+    categoryId: string | null;
     categoryName: string | null;
   }>;
 }
@@ -45,14 +47,33 @@ function ActionMessage({
 }
 
 export function ProductCatalog({ categories, products }: ProductCatalogProps) {
+  const [showInactive, setShowInactive] = useState(false);
+  const [editingProduct, setEditingProduct] =
+    useState<ProductCatalogProps["products"][number] | null>(null);
   const [productState, productAction, productPending] = useActionState(
     createProduct,
+    initialFormActionState
+  );
+  const [updateState, updateAction, updatePending] = useActionState(
+    async (
+      previousState: typeof initialFormActionState,
+      formData: FormData
+    ) => {
+      const result = await updateProduct(previousState, formData);
+      if (!result.error) setEditingProduct(null);
+      return result;
+    },
     initialFormActionState
   );
   const [categoryState, categoryAction, categoryPending] = useActionState(
     createCategory,
     initialFormActionState
   );
+  const visibleProducts = products.filter(
+    (product) => product.isActive !== showInactive
+  );
+  const activeCount = products.filter((product) => product.isActive).length;
+  const inactiveCount = products.length - activeCount;
 
   return (
     <div className="space-y-6">
@@ -175,11 +196,134 @@ export function ProductCatalog({ categories, products }: ProductCatalogProps) {
       <Card>
         <CardHeader
           title="Product catalog"
-          description={`${products.length} product${products.length === 1 ? "" : "s"}`}
+          description={`${visibleProducts.length} ${showInactive ? "deactivated" : "active"} product${visibleProducts.length === 1 ? "" : "s"}`}
+          action={
+            <div
+              aria-label="Filter products by status"
+              className="inline-flex rounded-xl bg-gray-100 p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={!showInactive}
+                onClick={() => setShowInactive(false)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  showInactive
+                    ? "text-gray-600 hover:text-gray-900"
+                    : "bg-white text-gray-900 shadow-sm"
+                }`}
+              >
+                Active ({activeCount})
+              </button>
+              <button
+                type="button"
+                aria-pressed={showInactive}
+                onClick={() => setShowInactive(true)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  showInactive
+                    ? "bg-white text-gray-900 shadow-sm"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                Deactivated ({inactiveCount})
+              </button>
+            </div>
+          }
         />
-        {products.length === 0 ? (
+        {editingProduct && (
+          <form
+            key={editingProduct.id}
+            action={updateAction}
+            className="mb-5 grid gap-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 sm:grid-cols-2"
+          >
+            <input type="hidden" name="id" value={editingProduct.id} />
+            <div className="sm:col-span-2">
+              <h3 className="text-sm font-bold text-gray-900">
+                Edit {editingProduct.name}
+              </h3>
+              <p className="mt-1 text-xs text-gray-600">
+                Price changes apply to future sales; completed sale records keep
+                their original prices.
+              </p>
+            </div>
+            <Input
+              id="editProductSku"
+              name="sku"
+              label="SKU"
+              required
+              minLength={2}
+              maxLength={30}
+              defaultValue={editingProduct.sku}
+            />
+            <Input
+              id="editProductName"
+              name="name"
+              label="Product name"
+              required
+              minLength={2}
+              maxLength={100}
+              defaultValue={editingProduct.name}
+            />
+            <Input
+              id="editProductSize"
+              name="size"
+              label="Size (optional)"
+              maxLength={40}
+              defaultValue={editingProduct.size ?? ""}
+            />
+            <Input
+              id="editProductPrice"
+              name="sellingPrice"
+              label="Selling price (UGX)"
+              type="number"
+              min="1"
+              step="0.01"
+              required
+              defaultValue={editingProduct.sellingPrice}
+            />
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="editProductCategory"
+                className="mb-1 block text-xs font-semibold text-gray-700"
+              >
+                Category (optional)
+              </label>
+              <select
+                id="editProductCategory"
+                name="categoryId"
+                defaultValue={editingProduct.categoryId ?? ""}
+                className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+              >
+                <option value="">No category</option>
+                {categories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-wrap gap-2 sm:col-span-2">
+              <Button type="submit" disabled={updatePending}>
+                {updatePending ? "Saving..." : "Save product"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditingProduct(null)}
+              >
+                Cancel
+              </Button>
+              <ActionMessage
+                error={updateState.error}
+                message={updateState.message}
+              />
+            </div>
+          </form>
+        )}
+        {visibleProducts.length === 0 ? (
           <p className="py-8 text-center text-sm text-gray-500">
-            No products yet. Add your first product above.
+            {showInactive
+              ? "No deactivated products."
+              : "No active products yet. Add your first product above."}
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -195,7 +339,7 @@ export function ProductCatalog({ categories, products }: ProductCatalogProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {products.map((product) => (
+                {visibleProducts.map((product) => (
                   <tr key={product.id}>
                     <td className="px-4 py-3 text-sm font-medium text-gray-700">
                       {product.sku}
@@ -222,21 +366,31 @@ export function ProductCatalog({ categories, products }: ProductCatalogProps) {
                       </Badge>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <form action={setProductActive}>
-                        <input type="hidden" name="id" value={product.id} />
-                        <input
-                          type="hidden"
-                          name="isActive"
-                          value={String(!product.isActive)}
-                        />
+                      <div className="flex justify-end gap-2">
                         <Button
-                          type="submit"
+                          type="button"
                           size="sm"
-                          variant={product.isActive ? "outline" : "secondary"}
+                          variant="outline"
+                          onClick={() => setEditingProduct(product)}
                         >
-                          {product.isActive ? "Deactivate" : "Activate"}
+                          Edit
                         </Button>
-                      </form>
+                        <form action={setProductActive}>
+                          <input type="hidden" name="id" value={product.id} />
+                          <input
+                            type="hidden"
+                            name="isActive"
+                            value={String(!product.isActive)}
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant={product.isActive ? "outline" : "secondary"}
+                          >
+                            {product.isActive ? "Deactivate" : "Activate"}
+                          </Button>
+                        </form>
+                      </div>
                     </td>
                   </tr>
                 ))}

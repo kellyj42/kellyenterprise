@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
@@ -70,6 +70,7 @@ export function CashManager({
   movements,
   recentSessions,
 }: CashManagerProps) {
+  const [actualCashCount, setActualCashCount] = useState("");
   const [openState, openAction, openPending] = useActionState(
     openCashSession,
     initialFormActionState
@@ -82,6 +83,23 @@ export function CashManager({
     closeCashSession,
     initialFormActionState
   );
+  const expectedCashCents = Math.round(
+    Number(activeSession?.expectedClosingCash ?? 0) * 100
+  );
+  const actualCashCents =
+    actualCashCount === "" || !Number.isFinite(Number(actualCashCount))
+      ? null
+      : Math.round(Number(actualCashCount) * 100);
+  const cashDifference =
+    actualCashCents === null ? null : actualCashCents - expectedCashCents;
+  const cashDifferenceStyle =
+    cashDifference === null
+      ? "border-gray-200 bg-gray-50 text-gray-700"
+      : cashDifference < 0
+        ? "border-red-200 bg-red-50 text-red-800"
+        : cashDifference === 0
+          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+          : "border-amber-200 bg-amber-50 text-amber-900";
 
   return (
     <div className="space-y-6">
@@ -217,8 +235,44 @@ export function CashManager({
                   type="number"
                   min="0"
                   step="0.01"
+                  value={actualCashCount}
+                  onChange={(event) => setActualCashCount(event.target.value)}
                   required
                 />
+                <div
+                  aria-live="polite"
+                  className={`rounded-xl border p-3 text-sm ${cashDifferenceStyle}`}
+                >
+                  <p>
+                    Expected cash:{" "}
+                    <span className="font-bold">
+                      {formatUGX(activeSession.expectedClosingCash)}
+                    </span>
+                  </p>
+                  {cashDifference === null ? (
+                    <p className="mt-1 text-xs">
+                      Enter the counted cash to see the difference.
+                    </p>
+                  ) : cashDifference < 0 ? (
+                    <p className="mt-1">
+                      Short by{" "}
+                      <span className="font-bold">
+                        {formatUGX((Math.abs(cashDifference) / 100).toFixed(2))}
+                      </span>
+                    </p>
+                  ) : cashDifference === 0 ? (
+                    <p className="mt-1 font-semibold">
+                      Count matches the expected cash.
+                    </p>
+                  ) : (
+                    <p className="mt-1">
+                      Over by{" "}
+                      <span className="font-bold">
+                        {formatUGX((cashDifference / 100).toFixed(2))}
+                      </span>
+                    </p>
+                  )}
+                </div>
                 <Input
                   id="closeNotes"
                   name="notes"

@@ -16,6 +16,7 @@ export const recipeSchema = z
       .array(
         z.object({
           inventoryItemId: idSchema,
+          unitId: idSchema,
           quantity: quantitySchema,
         })
       )

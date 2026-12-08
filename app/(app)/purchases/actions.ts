@@ -5,13 +5,16 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Prisma } from "../../../generated/prisma/client";
 import {
+  idSchema,
   purchasePaymentSchema,
   purchaseSchema,
   supplierSchema,
+  updateSupplierSchema,
 } from "@/schemas";
 import { getSession } from "@/lib/auth";
 import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
 import { prisma } from "@/lib/prisma";
+import { getUnitConversionFactor } from "@/lib/units/conversion";
 import type { FormActionState } from "@/lib/form-action-state";
 
 function getText(formData: FormData, key: string): string {
@@ -60,6 +63,67 @@ export async function createSupplier(
   });
   revalidatePath("/purchases");
   return { error: false, message: "Supplier added." };
+}
+
+export async function updateSupplier(
+  _previousState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  await requireSession();
+  const parsed = updateSupplierSchema.safeParse({
+    id: getText(formData, "id"),
+    name: getText(formData, "name"),
+    phone: getText(formData, "phone"),
+    email: getText(formData, "email"),
+    address: getText(formData, "address"),
+  });
+  if (!parsed.success) {
+    return {
+      error: true,
+      message: parsed.error.issues[0]?.message ?? "Invalid supplier details.",
+    };
+  }
+
+  try {
+    await prisma.supplier.update({
+      where: { id: parsed.data.id },
+      data: {
+        name: parsed.data.name,
+        phone: parsed.data.phone || null,
+        email: parsed.data.email || null,
+        address: parsed.data.address || null,
+      },
+    });
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2025"
+    ) {
+      return { error: true, message: "This supplier no longer exists. Refresh and try again." };
+    }
+    throw error;
+  }
+
+  revalidatePath("/purchases");
+  revalidatePath("/reports");
+  return { error: false, message: "Supplier updated." };
+}
+
+export async function setSupplierActive(formData: FormData): Promise<void> {
+  await requireSession();
+  const parsedId = idSchema.safeParse(getText(formData, "id"));
+  if (!parsedId.success) throw new Error("Invalid supplier.");
+  const isActiveValue = getText(formData, "isActive");
+  if (isActiveValue !== "true" && isActiveValue !== "false") {
+    throw new Error("Invalid supplier status.");
+  }
+
+  await prisma.supplier.update({
+    where: { id: parsedId.data },
+    data: { isActive: isActiveValue === "true" },
+  });
+
+  revalidatePath("/purchases");
 }
 
 export async function recordPurchase(
@@ -112,6 +176,7 @@ export async function recordPurchase(
             name: true,
             type: true,
             unitId: true,
+            unit: { select: { symbol: true } },
             currentStock: true,
             averageUnitCost: true,
           },
@@ -126,16 +191,37 @@ export async function recordPurchase(
         const inventoryById = new Map(
           inventoryItems.map((item) => [item.id, item])
         );
+        const requestedUnitIds = [
+          ...new Set(parsed.data.items.map((item) => item.unitId)),
+        ];
+        const purchaseUnits = await tx.unitOfMeasure.findMany({
+          where: { id: { in: requestedUnitIds } },
+          select: { id: true, symbol: true },
+        });
+        const purchaseUnitById = new Map(
+          purchaseUnits.map((unit) => [unit.id, unit])
+        );
         const lines = parsed.data.items.map((item) => {
           const inventoryItem = inventoryById.get(item.inventoryItemId);
-          if (!inventoryItem) return null;
+          const purchaseUnit = purchaseUnitById.get(item.unitId);
+          if (!inventoryItem || !purchaseUnit) return null;
 
           const quantity = new Prisma.Decimal(item.quantity);
           const unitCost = new Prisma.Decimal(item.unitCost);
+          const conversionFactor = getUnitConversionFactor(
+            purchaseUnit.symbol,
+            inventoryItem.unit.symbol
+          );
+          if (!conversionFactor) return null;
           return {
             inventoryItem,
+            unitId: purchaseUnit.id,
             quantity,
             unitCost,
+            stockQuantity: quantity.times(conversionFactor),
+            stockUnitCost: unitCost
+              .dividedBy(conversionFactor)
+              .toDecimalPlaces(4),
             lineTotal: quantity.times(unitCost).toDecimalPlaces(2),
           };
         });
@@ -201,7 +287,7 @@ export async function recordPurchase(
             items: {
               create: validLines.map((line) => ({
                 inventoryItemId: line.inventoryItem.id,
-                unitId: line.inventoryItem.unitId,
+                unitId: line.unitId,
                 quantity: line.quantity,
                 unitCost: line.unitCost,
                 lineTotal: line.lineTotal,
@@ -212,12 +298,14 @@ export async function recordPurchase(
         });
 
         for (const line of validLines) {
-          const stockAfter = line.inventoryItem.currentStock.plus(line.quantity);
+          const stockAfter = line.inventoryItem.currentStock.plus(
+            line.stockQuantity
+          );
           const newAverageCost = stockAfter.isZero()
-            ? line.unitCost
+            ? line.stockUnitCost
             : line.inventoryItem.currentStock
                 .times(line.inventoryItem.averageUnitCost)
-                .plus(line.quantity.times(line.unitCost))
+                .plus(line.lineTotal)
                 .dividedBy(stockAfter)
                 .toDecimalPlaces(4);
           await tx.inventoryItem.update({
@@ -231,9 +319,9 @@ export async function recordPurchase(
             data: {
               inventoryItemId: line.inventoryItem.id,
               type: "PURCHASE_RECEIPT",
-              quantityChange: line.quantity,
+              quantityChange: line.stockQuantity,
               balanceAfter: stockAfter,
-              unitCost: line.unitCost,
+              unitCost: line.stockUnitCost,
               totalCost: line.lineTotal,
               referenceType: "PURCHASE",
               referenceId: purchase.id,

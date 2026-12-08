@@ -11,16 +11,18 @@ import {
 } from "../../../app/(app)/production/actions";
 import { formatUGX } from "@/lib/currency";
 import { initialFormActionState } from "@/lib/form-action-state";
+import { getUnitConversionFactor } from "@/lib/units/conversion";
 
 interface IngredientOption {
   id: string;
   name: string;
   sku: string;
   currentStock: string;
-  unit: { symbol: string };
+  unit: { id: string; symbol: string };
 }
 
 interface ProductionManagerProps {
+  units: Array<{ id: string; name: string; symbol: string }>;
   products: Array<{ id: string; name: string; size: string | null }>;
   ingredients: IngredientOption[];
   recipes: Array<{
@@ -33,6 +35,7 @@ interface ProductionManagerProps {
       id: string;
       name: string;
       quantity: string;
+      unitId: string;
       unit: string;
     }>;
   }>;
@@ -49,6 +52,7 @@ interface ProductionManagerProps {
 
 interface RecipeIngredient {
   inventoryItemId: string;
+  unitId: string;
   quantity: string;
 }
 
@@ -72,6 +76,7 @@ function ActionMessage({
 }
 
 export function ProductionManager({
+  units,
   products,
   ingredients,
   recipes,
@@ -112,7 +117,11 @@ export function ProductionManager({
 
     setRecipeIngredients((current) => [
       ...current,
-      { inventoryItemId: selectedIngredientId, quantity: "1" },
+      {
+        inventoryItemId: selectedIngredientId,
+        unitId: ingredientsById.get(selectedIngredientId)?.unit.id ?? "",
+        quantity: "1",
+      },
     ]);
   }
 
@@ -122,7 +131,7 @@ export function ProductionManager({
         <Card>
           <CardHeader
             title="Create recipe"
-            description="Ingredient quantities are defined for each recipe yield."
+            description="Choose recipe units such as g or ml; stock consumption is converted to the item's inventory unit."
           />
           {products.length === 0 || ingredients.length === 0 ? (
             <p className="text-sm text-amber-800">
@@ -228,10 +237,20 @@ export function ProductionManager({
                       ingredient.inventoryItemId
                     );
                     if (!item) return null;
+                    const selectedUnit = units.find(
+                      (unit) => unit.id === ingredient.unitId
+                    );
+                    const compatibleUnits = units.filter(
+                      (unit) =>
+                        getUnitConversionFactor(
+                          unit.symbol,
+                          item.unit.symbol
+                        ) !== null
+                    );
                     return (
                       <div
                         key={item.id}
-                        className="grid grid-cols-[minmax(0,1fr)_7rem_auto] items-center gap-2 rounded-xl border border-gray-200 p-3"
+                        className="grid grid-cols-[minmax(0,1fr)_6rem_7rem_auto] items-center gap-2 rounded-xl border border-gray-200 p-3"
                       >
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-gray-900">
@@ -241,9 +260,29 @@ export function ProductionManager({
                             {item.currentStock} {item.unit.symbol} available
                           </p>
                         </div>
+                        <select
+                          aria-label={`Recipe unit for ${item.name}`}
+                          value={ingredient.unitId}
+                          onChange={(event) =>
+                            setRecipeIngredients((current) =>
+                              current.map((entry) =>
+                                entry.inventoryItemId === item.id
+                                  ? { ...entry, unitId: event.target.value }
+                                  : entry
+                              )
+                            )
+                          }
+                          className="w-full rounded-xl border border-gray-300 bg-white px-2 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                        >
+                          {compatibleUnits.map((unit) => (
+                            <option key={unit.id} value={unit.id}>
+                              {unit.symbol}
+                            </option>
+                          ))}
+                        </select>
                         <Input
                           id={`recipe-ingredient-${item.id}`}
-                          aria-label={`Quantity of ${item.name} per yield`}
+                          label={`Qty (${selectedUnit?.symbol ?? item.unit.symbol})`}
                           type="number"
                           min="0.0001"
                           step="0.0001"

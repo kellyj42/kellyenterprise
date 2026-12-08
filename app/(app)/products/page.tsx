@@ -42,6 +42,7 @@ async function ProductCatalogData() {
         size: true,
         sellingPrice: true,
         isActive: true,
+        categoryId: true,
         category: { select: { name: true } },
       },
     }),

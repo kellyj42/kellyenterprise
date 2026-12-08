@@ -28,7 +28,7 @@ export default function InventoryPage() {
 async function InventoryData() {
   await connection();
 
-  const [units, products, items, movements] = await Promise.all([
+  const [units, products, items, movements, stocktakes] = await Promise.all([
     prisma.unitOfMeasure.findMany({
       orderBy: { name: "asc" },
       select: { id: true, name: true, symbol: true },
@@ -70,6 +70,21 @@ async function InventoryData() {
         inventoryItem: { select: { name: true, sku: true, unit: { select: { symbol: true } } } },
       },
     }),
+    prisma.stocktake.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 20,
+      select: {
+        id: true,
+        systemQty: true,
+        countedQty: true,
+        variance: true,
+        reason: true,
+        createdAt: true,
+        inventoryItem: {
+          select: { name: true, sku: true, unit: { select: { symbol: true } } },
+        },
+      },
+    }),
   ]);
 
   return (
@@ -94,6 +109,16 @@ async function InventoryData() {
         itemName: movement.inventoryItem.name,
         itemSku: movement.inventoryItem.sku,
         unit: movement.inventoryItem.unit.symbol,
+      }))}
+      stocktakes={stocktakes.map((stocktake) => ({
+        ...stocktake,
+        systemQty: stocktake.systemQty.toString(),
+        countedQty: stocktake.countedQty.toString(),
+        variance: stocktake.variance.toString(),
+        createdAt: formatKampalaDateTime(stocktake.createdAt),
+        itemName: stocktake.inventoryItem.name,
+        itemSku: stocktake.inventoryItem.sku,
+        unit: stocktake.inventoryItem.unit.symbol,
       }))}
     />
   );

@@ -31,6 +31,8 @@ export const supplierSchema = z.object({
   address: z.string().trim().max(250).optional().or(z.literal("")),
 });
 
+export const updateSupplierSchema = supplierSchema.extend({ id: idSchema });
+
 export const purchaseSchema = z
   .object({
     supplierId: idSchema.optional().or(z.literal("")),
@@ -40,6 +42,7 @@ export const purchaseSchema = z
       .array(
         z.object({
           inventoryItemId: idSchema,
+          unitId: idSchema,
           quantity: quantitySchema,
           unitCost: costSchema,
         })
@@ -68,4 +71,5 @@ export const purchasePaymentSchema = z.object({
 });
 
 export type SupplierInput = z.infer<typeof supplierSchema>;
+export type UpdateSupplierInput = z.infer<typeof updateSupplierSchema>;
 export type PurchaseInput = z.infer<typeof purchaseSchema>;

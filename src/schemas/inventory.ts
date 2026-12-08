@@ -41,5 +41,15 @@ export const stockAdjustmentSchema = z.object({
   reason: z.string().trim().min(3, "Reason is required for audit trail").max(250),
 });
 
+export const stocktakeSchema = z.object({
+  inventoryItemId: idSchema,
+  countedQty: z
+    .string()
+    .trim()
+    .regex(/^(?:0|[1-9]\d{0,9})(?:\.\d{1,4})?$/, "Enter a valid counted quantity"),
+  reason: z.string().trim().min(3, "Reason is required for audit trail").max(250),
+});
+
 export type InventoryItemInput = z.infer<typeof inventoryItemSchema>;
 export type StockAdjustmentInput = z.infer<typeof stockAdjustmentSchema>;
+export type StocktakeInput = z.infer<typeof stocktakeSchema>;

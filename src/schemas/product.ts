@@ -21,5 +21,10 @@ export const productSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
+export const updateProductSchema = productSchema
+  .omit({ isActive: true })
+  .extend({ id: idSchema });
+
 export type CategoryInput = z.infer<typeof categorySchema>;
 export type ProductInput = z.infer<typeof productSchema>;
+export type UpdateProductInput = z.infer<typeof updateProductSchema>;

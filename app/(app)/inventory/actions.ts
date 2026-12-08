@@ -3,8 +3,14 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Prisma } from "../../../generated/prisma/client";
-import { idSchema, inventoryItemSchema, stockAdjustmentSchema } from "@/schemas";
+import {
+  idSchema,
+  inventoryItemSchema,
+  stockAdjustmentSchema,
+  stocktakeSchema,
+} from "@/schemas";
 import { getSession } from "@/lib/auth";
+import { recordStocktakeInTransaction } from "@/lib/inventory/record-stocktake";
 import { prisma } from "@/lib/prisma";
 import type { FormActionState } from "@/lib/form-action-state";
 
@@ -180,6 +186,69 @@ export async function adjustStock(
   }
 
   if (!result.error) revalidatePath("/inventory");
+  return result;
+}
+
+export async function recordStocktake(
+  _previousState: FormActionState,
+  formData: FormData
+): Promise<FormActionState> {
+  const session = await requireSession();
+  const parsed = stocktakeSchema.safeParse({
+    inventoryItemId: getText(formData, "inventoryItemId"),
+    countedQty: getText(formData, "countedQty"),
+    reason: getText(formData, "reason"),
+  });
+  if (!parsed.success) {
+    return {
+      error: true,
+      message: parsed.error.issues[0]?.message ?? "Invalid stocktake count.",
+    };
+  }
+
+  let result: FormActionState;
+  try {
+    result = await prisma.$transaction(
+      async (tx) => {
+        const stocktake = await recordStocktakeInTransaction(tx, {
+          inventoryItemId: parsed.data.inventoryItemId,
+          countedQty: new Prisma.Decimal(parsed.data.countedQty),
+          reason: parsed.data.reason,
+          createdById: session.userId,
+        });
+
+        return {
+          error: false,
+          message: stocktake.variance.isZero()
+            ? `Count for ${stocktake.itemName} matched system stock.`
+            : `Count for ${stocktake.itemName} recorded; stock adjusted by ${stocktake.variance.toFixed(4)}.`,
+        };
+      },
+      { isolationLevel: "Serializable" }
+    );
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2034"
+    ) {
+      return {
+        error: true,
+        message: "Stock changed during the count. Refresh and recount the item.",
+      };
+    }
+    if (error instanceof Error && error.message.startsWith("Choose an active")) {
+      return { error: true, message: error.message };
+    }
+    throw error;
+  }
+
+  if (!result.error) {
+    revalidatePath("/inventory");
+    revalidatePath("/pos");
+    revalidatePath("/production");
+    revalidatePath("/dashboard");
+    revalidatePath("/reports");
+  }
   return result;
 }
 

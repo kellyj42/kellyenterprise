@@ -94,6 +94,7 @@ model User {
   closedSessions   CashSession[]  @relation("ClosedSessions")
   cashMovements    CashMovement[]
   stockMovements   StockMovement[]
+  stocktakes        Stocktake[]
   journalEntries   JournalEntry[]
   auditLogs        AuditLog[]
 }
@@ -190,6 +191,7 @@ model InventoryItem {
   unit                  UnitOfMeasure           @relation(fields: [unitId], references: [id], onDelete: Restrict)
   product               Product?                @relation(fields: [productId], references: [id], onDelete: Restrict)
   stockMovements        StockMovement[]
+  stocktakes            Stocktake[]
   recipeItems           RecipeItem[]
   productionConsumption ProductionConsumption[]
   purchaseItems         PurchaseItem[]
@@ -216,6 +218,24 @@ model StockMovement {
 
   @@index([inventoryItemId, createdAt])
   @@index([referenceType, referenceId])
+}
+
+model Stocktake {
+  id              String   @id @default(cuid())
+  inventoryItemId String
+  systemQty       Decimal  @db.Decimal(14, 4)
+  countedQty      Decimal  @db.Decimal(14, 4)
+  variance        Decimal  @db.Decimal(14, 4)
+  reason          String
+  journalEntryId  String?  @unique
+  createdById     String?
+  createdAt       DateTime @default(now())
+
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  journalEntry  JournalEntry? @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
+  createdBy     User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([inventoryItemId, createdAt])
 }
 
 // ============================================================================
@@ -532,6 +552,7 @@ model JournalEntry {
   reversesEntry   JournalEntry?    @relation("JournalReversal")
   lines           JournalLine[]
   productionBatch ProductionBatch?
+  stocktake       Stocktake?
   purchase        Purchase?
   saleRevenue     Sale?            @relation("SaleRevenueJournal")
   saleCogs        Sale?            @relation("SaleCogsJournal")

@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import {
   adjustStock,
   createInventoryItem,
+  recordStocktake,
   setInventoryItemActive,
 } from "../../../app/(app)/inventory/actions";
 import { initialFormActionState } from "@/lib/form-action-state";
@@ -32,6 +33,17 @@ interface InventoryManagerProps {
     quantityChange: string;
     balanceAfter: string;
     notes: string | null;
+    createdAt: string;
+    itemName: string;
+    itemSku: string;
+    unit: string;
+  }>;
+  stocktakes: Array<{
+    id: string;
+    systemQty: string;
+    countedQty: string;
+    variance: string;
+    reason: string;
     createdAt: string;
     itemName: string;
     itemSku: string;
@@ -76,7 +88,11 @@ export function InventoryManager({
   products,
   items,
   movements,
+  stocktakes,
 }: InventoryManagerProps) {
+  const [showInactive, setShowInactive] = useState(false);
+  const [stocktakeItemId, setStocktakeItemId] = useState("");
+  const [countedQty, setCountedQty] = useState("");
   const [itemState, itemAction, itemPending] = useActionState(
     createInventoryItem,
     initialFormActionState
@@ -85,8 +101,39 @@ export function InventoryManager({
     adjustStock,
     initialFormActionState
   );
+  const [stocktakeState, stocktakeAction, stocktakePending] = useActionState(
+    async (
+      previousState: typeof initialFormActionState,
+      formData: FormData
+    ) => {
+      const result = await recordStocktake(previousState, formData);
+      if (!result.error) {
+        setStocktakeItemId("");
+        setCountedQty("");
+      }
+      return result;
+    },
+    initialFormActionState
+  );
 
   const activeItems = items.filter((item) => item.isActive);
+  const selectedStocktakeItem = activeItems.find(
+    (item) => item.id === stocktakeItemId
+  );
+  const stocktakeVariance =
+    selectedStocktakeItem && countedQty !== "" &&
+    Number.isFinite(Number(countedQty))
+      ? Number(
+          (
+            Number(countedQty) -
+            Number(selectedStocktakeItem.currentStock)
+          ).toFixed(4)
+        )
+      : null;
+  const visibleItems = items.filter(
+    (item) => item.isActive !== showInactive
+  );
+  const inactiveCount = items.length - activeItems.length;
 
   return (
     <div className="space-y-6">
@@ -301,12 +348,164 @@ export function InventoryManager({
 
       <Card>
         <CardHeader
-          title="Inventory items"
-          description={`${items.length} item${items.length === 1 ? "" : "s"}`}
+          title="Physical stocktake"
+          description="Count an item, review the variance, then reconcile the recorded stock to your count."
         />
-        {items.length === 0 ? (
+        {activeItems.length === 0 ? (
+          <p className="text-sm text-gray-500">
+            Add an active inventory item before recording a stocktake.
+          </p>
+        ) : (
+          <form action={stocktakeAction} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="stocktakeInventoryItem"
+                  className="mb-1 block text-xs font-semibold text-gray-700"
+                >
+                  Inventory item
+                </label>
+                <select
+                  id="stocktakeInventoryItem"
+                  name="inventoryItemId"
+                  value={stocktakeItemId}
+                  onChange={(event) => {
+                    setStocktakeItemId(event.target.value);
+                    setCountedQty("");
+                  }}
+                  required
+                  className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="" disabled>
+                    Select an item to count
+                  </option>
+                  {activeItems.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} ({item.sku})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <Input
+                id="stocktakeCountedQty"
+                name="countedQty"
+                label={`Physical count (${selectedStocktakeItem?.unit.symbol ?? "unit"})`}
+                type="number"
+                min="0"
+                step="0.0001"
+                value={countedQty}
+                onChange={(event) => setCountedQty(event.target.value)}
+                required
+              />
+            </div>
+            {selectedStocktakeItem && (
+              <div
+                aria-live="polite"
+                className={`rounded-xl border p-3 text-sm ${
+                  stocktakeVariance === null
+                    ? "border-gray-200 bg-gray-50 text-gray-700"
+                    : stocktakeVariance === 0
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : "border-amber-200 bg-amber-50 text-amber-900"
+                }`}
+              >
+                <p>
+                  System stock:{" "}
+                  <span className="font-bold">
+                    {formatQuantity(selectedStocktakeItem.currentStock)}{" "}
+                    {selectedStocktakeItem.unit.symbol}
+                  </span>
+                </p>
+                {stocktakeVariance === null ? (
+                  <p className="mt-1 text-xs">
+                    Enter the physical count to review the variance.
+                  </p>
+                ) : stocktakeVariance === 0 ? (
+                  <p className="mt-1 font-semibold">
+                    Physical count matches system stock.
+                  </p>
+                ) : (
+                  <p className="mt-1">
+                    Variance:{" "}
+                    <span className="font-bold">
+                      {stocktakeVariance > 0 ? "+" : ""}
+                      {formatQuantity(String(stocktakeVariance))}{" "}
+                      {selectedStocktakeItem.unit.symbol}
+                    </span>
+                  </p>
+                )}
+              </div>
+            )}
+            <div>
+              <label
+                htmlFor="stocktakeReason"
+                className="mb-1 block text-xs font-semibold text-gray-700"
+              >
+                Count notes / variance explanation
+              </label>
+              <textarea
+                id="stocktakeReason"
+                name="reason"
+                required
+                minLength={3}
+                maxLength={250}
+                rows={2}
+                className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                placeholder="Describe the count or explain any difference"
+              />
+            </div>
+            <Button type="submit" disabled={stocktakePending}>
+              {stocktakePending ? "Recording count..." : "Record and reconcile count"}
+            </Button>
+            <ActionMessage
+              error={stocktakeState.error}
+              message={stocktakeState.message}
+            />
+          </form>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Inventory items"
+          description={`${visibleItems.length} ${showInactive ? "deactivated" : "active"} item${visibleItems.length === 1 ? "" : "s"}`}
+          action={
+            <div
+              aria-label="Filter inventory items by status"
+              className="inline-flex rounded-xl bg-gray-100 p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={!showInactive}
+                onClick={() => setShowInactive(false)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  showInactive
+                    ? "text-gray-600 hover:text-gray-900"
+                    : "bg-white text-gray-900 shadow-sm"
+                }`}
+              >
+                Active ({activeItems.length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={showInactive}
+                onClick={() => setShowInactive(true)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  showInactive
+                    ? "bg-white text-gray-900 shadow-sm"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                Deactivated ({inactiveCount})
+              </button>
+            </div>
+          }
+        />
+        {visibleItems.length === 0 ? (
           <p className="py-8 text-center text-sm text-gray-500">
-            No inventory items yet.
+            {showInactive
+              ? "No deactivated inventory items."
+              : "No active inventory items yet."}
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -322,7 +521,7 @@ export function InventoryManager({
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {items.map((item) => {
+                {visibleItems.map((item) => {
                   const lowStock =
                     item.isActive &&
                     Number(item.currentStock) <= Number(item.reorderLevel);
@@ -383,6 +582,67 @@ export function InventoryManager({
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Stocktake history"
+          description="Physical counts, system quantities, and recorded variances"
+        />
+        {stocktakes.length === 0 ? (
+          <p className="py-6 text-center text-sm text-gray-500">
+            No physical counts recorded yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] text-left">
+              <thead className="bg-gray-50 text-xs uppercase tracking-wider text-gray-500">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Date</th>
+                  <th className="px-4 py-3 font-semibold">Item</th>
+                  <th className="px-4 py-3 text-right font-semibold">System</th>
+                  <th className="px-4 py-3 text-right font-semibold">Counted</th>
+                  <th className="px-4 py-3 text-right font-semibold">Variance</th>
+                  <th className="px-4 py-3 font-semibold">Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {stocktakes.map((stocktake) => (
+                  <tr key={stocktake.id}>
+                    <td className="px-4 py-3 text-sm text-gray-600">
+                      {stocktake.createdAt}
+                    </td>
+                    <td className="px-4 py-3 text-sm font-medium text-gray-900">
+                      {stocktake.itemName}{" "}
+                      <span className="text-xs text-gray-500">
+                        ({stocktake.itemSku})
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right text-sm text-gray-700">
+                      {formatQuantity(stocktake.systemQty)} {stocktake.unit}
+                    </td>
+                    <td className="px-4 py-3 text-right text-sm text-gray-700">
+                      {formatQuantity(stocktake.countedQty)} {stocktake.unit}
+                    </td>
+                    <td
+                      className={`px-4 py-3 text-right text-sm font-semibold ${
+                        Number(stocktake.variance) === 0
+                          ? "text-emerald-700"
+                          : "text-amber-800"
+                      }`}
+                    >
+                      {Number(stocktake.variance) > 0 ? "+" : ""}
+                      {formatQuantity(stocktake.variance)} {stocktake.unit}
+                    </td>
+                    <td className="px-4 py-3 text-sm text-gray-600">
+                      {stocktake.reason}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

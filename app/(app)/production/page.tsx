@@ -28,7 +28,7 @@ export default function ProductionPage() {
 async function ProductionData() {
   await connection();
 
-  const [products, ingredients, recipes, batches] = await Promise.all([
+  const [products, ingredients, units, recipes, batches] = await Promise.all([
     prisma.product.findMany({
       where: { isActive: true },
       orderBy: { name: "asc" },
@@ -49,8 +49,12 @@ async function ProductionData() {
         name: true,
         sku: true,
         currentStock: true,
-        unit: { select: { symbol: true } },
+        unit: { select: { id: true, symbol: true } },
       },
+    }),
+    prisma.unitOfMeasure.findMany({
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, symbol: true },
     }),
     prisma.recipe.findMany({
       where: { isActive: true },
@@ -64,7 +68,9 @@ async function ProductionData() {
         items: {
           select: {
             id: true,
+            unitId: true,
             quantity: true,
+            unit: { select: { symbol: true } },
             inventoryItem: {
               select: { name: true, unit: { select: { symbol: true } } },
             },
@@ -109,6 +115,7 @@ async function ProductionData() {
         ...item,
         currentStock: item.currentStock.toString(),
       }))}
+      units={units}
       recipes={recipes.map((recipe) => ({
         id: recipe.id,
         name: recipe.name,
@@ -119,9 +126,10 @@ async function ProductionData() {
           .join(" "),
         ingredients: recipe.items.map((item) => ({
           id: item.id,
+          unitId: item.unitId,
           name: item.inventoryItem.name,
           quantity: item.quantity.toString(),
-          unit: item.inventoryItem.unit.symbol,
+          unit: item.unit.symbol,
         })),
       }))}
       batches={batches.map((batch) => ({
