@@ -1,8 +1,13 @@
 import { Suspense } from "react";
+import { randomUUID } from "node:crypto";
 import { connection } from "next/server";
 import { ExpenseManager } from "@/components/expenses/expense-manager";
 import { formatKampalaDateTime } from "@/lib/timezones";
 import { prisma } from "@/lib/prisma";
+import {
+  getEnabledPaymentMethods,
+  SYSTEM_SETTINGS_SELECT,
+} from "@/lib/settings/system-settings";
 
 export const instant = false;
 
@@ -27,7 +32,7 @@ export default function ExpensesPage() {
 
 async function ExpenseData() {
   await connection();
-  const [categories, cashSession, expenses] = await Promise.all([
+  const [categories, cashSession, expenses, settings] = await Promise.all([
     prisma.expenseCategory.findMany({
       where: { isActive: true },
       orderBy: { name: "asc" },
@@ -46,23 +51,31 @@ async function ExpenseData() {
         expenseNumber: true,
         description: true,
         amount: true,
+        paymentMethod: true,
         expenseDate: true,
         referenceNote: true,
         category: { select: { name: true } },
         journalEntry: { select: { entryNumber: true } },
       },
     }),
+    prisma.businessSettings.findUniqueOrThrow({
+      where: { id: "default" },
+      select: SYSTEM_SETTINGS_SELECT,
+    }),
   ]);
 
   return (
     <ExpenseManager
+      requestKey={randomUUID()}
       categories={categories}
       hasOpenSession={Boolean(cashSession)}
+      enabledPaymentMethods={getEnabledPaymentMethods(settings)}
       expenses={expenses.map((expense) => ({
         id: expense.id,
         expenseNumber: expense.expenseNumber,
         description: expense.description,
         amount: expense.amount.toString(),
+        paymentMethod: expense.paymentMethod,
         expenseDate: formatKampalaDateTime(expense.expenseDate),
         category: expense.category.name,
         referenceNote: expense.referenceNote,

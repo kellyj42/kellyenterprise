@@ -30,8 +30,8 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Purchasing", href: "/purchases", icon: Truck, available: true },
   { label: "Expenses", href: "/expenses", icon: Receipt, available: true },
   { label: "Cash & Shifts", href: "/cash", icon: Wallet, available: true },
-  { label: "Accounting", href: "/accounting", icon: BookOpen, available: false },
+  { label: "Accounting", href: "/accounting", icon: BookOpen, available: true },
   { label: "Reports", href: "/reports", icon: BarChart3, available: true },
   { label: "Users", href: "/users", icon: Users, available: true },
-  { label: "Settings", href: "/settings", icon: Settings, available: false },
+  { label: "Settings", href: "/settings", icon: Settings, available: true },
 ];

@@ -79,117 +79,125 @@ export function ProductCatalog({ categories, products }: ProductCatalogProps) {
     <div className="space-y-6">
       <div className="grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
         <Card>
-          <CardHeader
-            title="Add product"
-            description="Create an item for sale in the product catalog."
-          />
-          <form action={productAction} className="grid gap-4 sm:grid-cols-2">
-            <Input
-              id="sku"
-              name="sku"
-              label="SKU"
-              required
-              minLength={2}
-              maxLength={30}
-              placeholder="POP-SM"
-            />
-            <Input
-              id="name"
-              name="name"
-              label="Product name"
-              required
-              minLength={2}
-              maxLength={100}
-              placeholder="Small Popcorn"
-            />
-            <Input
-              id="size"
-              name="size"
-              label="Size (optional)"
-              maxLength={40}
-              placeholder="Small"
-            />
-            <Input
-              id="sellingPrice"
-              name="sellingPrice"
-              label="Selling price (UGX)"
-              type="number"
-              min="1"
-              step="0.01"
-              required
-              placeholder="500"
-            />
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="categoryId"
-                className="mb-1 block text-xs font-semibold text-gray-700"
-              >
-                Category (optional)
-              </label>
-              <select
-                id="categoryId"
-                name="categoryId"
-                defaultValue=""
-                className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
-              >
-                <option value="">No category</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <Button type="submit" disabled={productPending}>
-                {productPending ? "Adding product..." : "Add product"}
-              </Button>
-              <ActionMessage
-                error={productState.error}
-                message={productState.message}
+          <details>
+            <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+              Add product
+              <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+                Create an item for sale in the product catalog.
+              </span>
+            </summary>
+            <form action={productAction} className="grid gap-4 sm:grid-cols-2">
+              <Input
+                id="sku"
+                name="sku"
+                label="SKU"
+                required
+                minLength={2}
+                maxLength={30}
+                placeholder="POP-SM"
               />
-            </div>
-          </form>
+              <Input
+                id="name"
+                name="name"
+                label="Product name"
+                required
+                minLength={2}
+                maxLength={100}
+                placeholder="Small Popcorn"
+              />
+              <Input
+                id="size"
+                name="size"
+                label="Size (optional)"
+                maxLength={40}
+                placeholder="Small"
+              />
+              <Input
+                id="sellingPrice"
+                name="sellingPrice"
+                label="Selling price (UGX)"
+                type="number"
+                min="1"
+                step="0.01"
+                required
+                placeholder="500"
+              />
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="categoryId"
+                  className="mb-1 block text-xs font-semibold text-gray-700"
+                >
+                  Category (optional)
+                </label>
+                <select
+                  id="categoryId"
+                  name="categoryId"
+                  defaultValue=""
+                  className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="">No category</option>
+                  {categories.map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <Button type="submit" disabled={productPending}>
+                  {productPending ? "Adding product..." : "Add product"}
+                </Button>
+                <ActionMessage
+                  error={productState.error}
+                  message={productState.message}
+                />
+              </div>
+            </form>
+          </details>
         </Card>
 
         <Card>
-          <CardHeader
-            title="Add category"
-            description="Group related products together."
-          />
-          <form action={categoryAction} className="space-y-4">
-            <Input
-              id="categoryName"
-              name="name"
-              label="Category name"
-              required
-              minLength={2}
-              maxLength={60}
-              placeholder="Popcorn"
-            />
-            <div>
-              <label
-                htmlFor="categoryDescription"
-                className="mb-1 block text-xs font-semibold text-gray-700"
-              >
-                Description (optional)
-              </label>
-              <textarea
-                id="categoryDescription"
-                name="description"
-                maxLength={250}
-                rows={3}
-                className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+          <details>
+            <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+              Add category
+              <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+                Group related products together.
+              </span>
+            </summary>
+            <form action={categoryAction} className="space-y-4">
+              <Input
+                id="categoryName"
+                name="name"
+                label="Category name"
+                required
+                minLength={2}
+                maxLength={60}
+                placeholder="Popcorn"
               />
-            </div>
-            <Button type="submit" disabled={categoryPending}>
-              {categoryPending ? "Adding category..." : "Add category"}
-            </Button>
-            <ActionMessage
-              error={categoryState.error}
-              message={categoryState.message}
-            />
-          </form>
+              <div>
+                <label
+                  htmlFor="categoryDescription"
+                  className="mb-1 block text-xs font-semibold text-gray-700"
+                >
+                  Description (optional)
+                </label>
+                <textarea
+                  id="categoryDescription"
+                  name="description"
+                  maxLength={250}
+                  rows={3}
+                  className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+              <Button type="submit" disabled={categoryPending}>
+                {categoryPending ? "Adding category..." : "Add category"}
+              </Button>
+              <ActionMessage
+                error={categoryState.error}
+                message={categoryState.message}
+              />
+            </form>
+          </details>
         </Card>
       </div>
 
@@ -230,94 +238,95 @@ export function ProductCatalog({ categories, products }: ProductCatalogProps) {
           }
         />
         {editingProduct && (
-          <form
-            key={editingProduct.id}
-            action={updateAction}
-            className="mb-5 grid gap-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 sm:grid-cols-2"
-          >
-            <input type="hidden" name="id" value={editingProduct.id} />
-            <div className="sm:col-span-2">
-              <h3 className="text-sm font-bold text-gray-900">
-                Edit {editingProduct.name}
-              </h3>
-              <p className="mt-1 text-xs text-gray-600">
-                Price changes apply to future sales; completed sale records keep
-                their original prices.
-              </p>
-            </div>
-            <Input
-              id="editProductSku"
-              name="sku"
-              label="SKU"
-              required
-              minLength={2}
-              maxLength={30}
-              defaultValue={editingProduct.sku}
-            />
-            <Input
-              id="editProductName"
-              name="name"
-              label="Product name"
-              required
-              minLength={2}
-              maxLength={100}
-              defaultValue={editingProduct.name}
-            />
-            <Input
-              id="editProductSize"
-              name="size"
-              label="Size (optional)"
-              maxLength={40}
-              defaultValue={editingProduct.size ?? ""}
-            />
-            <Input
-              id="editProductPrice"
-              name="sellingPrice"
-              label="Selling price (UGX)"
-              type="number"
-              min="1"
-              step="0.01"
-              required
-              defaultValue={editingProduct.sellingPrice}
-            />
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="editProductCategory"
-                className="mb-1 block text-xs font-semibold text-gray-700"
-              >
-                Category (optional)
-              </label>
-              <select
-                id="editProductCategory"
-                name="categoryId"
-                defaultValue={editingProduct.categoryId ?? ""}
-                className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
-              >
-                <option value="">No category</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="flex flex-wrap gap-2 sm:col-span-2">
-              <Button type="submit" disabled={updatePending}>
-                {updatePending ? "Saving..." : "Save product"}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setEditingProduct(null)}
-              >
-                Cancel
-              </Button>
-              <ActionMessage
-                error={updateState.error}
-                message={updateState.message}
+          <details key={editingProduct.id} open className="mb-5">
+            <summary className="cursor-pointer list-inside rounded-xl border border-amber-200 bg-amber-50/50 p-4 text-sm font-bold text-gray-900">
+              Edit {editingProduct.name}
+            </summary>
+            <form
+              action={updateAction}
+              className="grid gap-4 rounded-b-xl border border-t-0 border-amber-200 bg-amber-50/50 p-4 sm:grid-cols-2"
+            >
+              <input type="hidden" name="id" value={editingProduct.id} />
+              <div className="sm:col-span-2">
+                <p className="mt-1 text-xs text-gray-600">
+                  Price changes apply to future sales; completed sale records
+                  keep their original prices.
+                </p>
+              </div>
+              <Input
+                id="editProductSku"
+                name="sku"
+                label="SKU"
+                required
+                minLength={2}
+                maxLength={30}
+                defaultValue={editingProduct.sku}
               />
-            </div>
-          </form>
+              <Input
+                id="editProductName"
+                name="name"
+                label="Product name"
+                required
+                minLength={2}
+                maxLength={100}
+                defaultValue={editingProduct.name}
+              />
+              <Input
+                id="editProductSize"
+                name="size"
+                label="Size (optional)"
+                maxLength={40}
+                defaultValue={editingProduct.size ?? ""}
+              />
+              <Input
+                id="editProductPrice"
+                name="sellingPrice"
+                label="Selling price (UGX)"
+                type="number"
+                min="1"
+                step="0.01"
+                required
+                defaultValue={editingProduct.sellingPrice}
+              />
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="editProductCategory"
+                  className="mb-1 block text-xs font-semibold text-gray-700"
+                >
+                  Category (optional)
+                </label>
+                <select
+                  id="editProductCategory"
+                  name="categoryId"
+                  defaultValue={editingProduct.categoryId ?? ""}
+                  className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="">No category</option>
+                  {categories.map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-wrap gap-2 sm:col-span-2">
+                <Button type="submit" disabled={updatePending}>
+                  {updatePending ? "Saving..." : "Save product"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEditingProduct(null)}
+                >
+                  Cancel
+                </Button>
+                <ActionMessage
+                  error={updateState.error}
+                  message={updateState.message}
+                />
+              </div>
+            </form>
+          </details>
         )}
         {visibleProducts.length === 0 ? (
           <p className="py-8 text-center text-sm text-gray-500">

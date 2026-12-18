@@ -16,6 +16,10 @@ const chartOfAccounts: Array<{
   type: AccountType;
 }> = [
   { code: "1000", name: "Cash on Hand", type: AccountType.ASSET },
+  { code: "1010", name: "Bank Account", type: AccountType.ASSET },
+  { code: "1020", name: "Mobile Money Wallet", type: AccountType.ASSET },
+  { code: "1030", name: "MTN Mobile Money Wallet", type: AccountType.ASSET },
+  { code: "1040", name: "Airtel Money Wallet", type: AccountType.ASSET },
   { code: "1100", name: "Raw Materials Inventory", type: AccountType.ASSET },
   { code: "1200", name: "Finished Goods Inventory", type: AccountType.ASSET },
   { code: "1300", name: "Equipment", type: AccountType.ASSET },
@@ -26,6 +30,7 @@ const chartOfAccounts: Array<{
   { code: "4100", name: "Sales Discounts", type: AccountType.CONTRA_REVENUE },
   { code: "5000", name: "Cost of Goods Sold", type: AccountType.EXPENSE },
   { code: "6000", name: "Operating Expenses", type: AccountType.EXPENSE },
+  { code: "6100", name: "Cash Over/Short", type: AccountType.EXPENSE },
 ];
 
 const initialProducts = [
@@ -152,7 +157,7 @@ async function main() {
     });
   }
 
-  console.log("Seed completed: 11 accounts and 3 popcorn products (POP-SM, POP-MD, POP-LG) ready.");
+  console.log(`Seed completed: ${chartOfAccounts.length} accounts and 3 popcorn products (POP-SM, POP-MD, POP-LG) ready.`);
 }
 
 main()

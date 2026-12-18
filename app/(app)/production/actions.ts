@@ -7,7 +7,15 @@ import { Prisma } from "../../../generated/prisma/client";
 import { productionBatchSchema, recipeSchema } from "@/schemas";
 import { getSession } from "@/lib/auth";
 import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
+import {
+  claimIdempotencyKey,
+  completeIdempotencyKey,
+  findIdempotencyReplay,
+  isUniqueConstraintError,
+} from "@/lib/accounting/idempotency";
+import { calculateProductionConsumption } from "@/lib/production/calculate-consumption";
 import { prisma } from "@/lib/prisma";
+import { requestKeySchema } from "@/schemas/common";
 import { getUnitConversionFactor } from "@/lib/units/conversion";
 import type { FormActionState } from "@/lib/form-action-state";
 
@@ -199,16 +207,29 @@ export async function recordProductionBatch(
   formData: FormData
 ): Promise<FormActionState> {
   const session = await requireSession();
+  let consumptions: unknown;
+  try {
+    consumptions = JSON.parse(getText(formData, "consumptions"));
+  } catch {
+    return {
+      error: true,
+      message: "Enter the actual quantity used for each recipe ingredient.",
+    };
+  }
   const parsed = productionBatchSchema.safeParse({
     recipeId: getText(formData, "recipeId"),
     plannedQty: getText(formData, "plannedQty"),
     actualQty: getText(formData, "actualQty"),
+    consumptions,
     notes: getText(formData, "notes"),
   });
-  if (!parsed.success) {
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid production batch.",
+      message: !requestKey.success
+        ? "Refresh the page before retrying this production batch."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid production batch.",
     };
   }
 
@@ -216,6 +237,16 @@ export async function recordProductionBatch(
   try {
     result = await prisma.$transaction(
       async (tx) => {
+        const previousRequest = await tx.idempotencyRequest.findUnique({
+          where: { requestKey: requestKey.data },
+          select: { operation: true, sourceId: true },
+        });
+        if (previousRequest) {
+          if (previousRequest.operation !== "PRODUCTION_BATCH" || !previousRequest.sourceId) {
+            return { error: true, message: "This request key was already used for another operation." };
+          }
+          return { error: false, message: "Production batch was already recorded." };
+        }
         const recipe = await tx.recipe.findFirst({
           where: { id: parsed.data.recipeId, isActive: true },
           select: {
@@ -238,6 +269,7 @@ export async function recordProductionBatch(
             },
             items: {
               select: {
+                inventoryItemId: true,
                 quantity: true,
                 unitId: true,
                 unit: { select: { symbol: true } },
@@ -282,6 +314,23 @@ export async function recordProductionBatch(
 
         const plannedQty = new Prisma.Decimal(parsed.data.plannedQty);
         const actualQty = new Prisma.Decimal(parsed.data.actualQty);
+        const actualConsumptionByItemId = new Map(
+          parsed.data.consumptions.map((consumption) => [
+            consumption.inventoryItemId,
+            consumption.quantity,
+          ])
+        );
+        if (
+          actualConsumptionByItemId.size !== recipe.items.length ||
+          recipe.items.some(
+            (item) => !actualConsumptionByItemId.has(item.inventoryItemId)
+          )
+        ) {
+          return {
+            error: true,
+            message: "Enter the actual quantity used for every ingredient in the selected recipe.",
+          };
+        }
         const incompatibleRecipeItem = recipe.items.find(
           (item) =>
             getUnitConversionFactor(
@@ -295,45 +344,29 @@ export async function recordProductionBatch(
             message: `Recipe unit is incompatible with stock unit for ${incompatibleRecipeItem.inventoryItem.name}.`,
           };
         }
-        const productionRatio = actualQty.dividedBy(recipe.yieldQty);
-        const plannedRatio = plannedQty.dividedBy(recipe.yieldQty);
-        const consumptionRatio = plannedQty.greaterThan(actualQty)
-          ? plannedRatio
-          : productionRatio;
         const consumptionLines = recipe.items.map((item) => {
-          const expectedQty = item.quantity
-            .times(plannedRatio)
-            .toDecimalPlaces(4);
-          const actualConsumption = item.quantity
-            .times(consumptionRatio)
-            .toDecimalPlaces(4);
-          const conversionFactor = new Prisma.Decimal(
-            getUnitConversionFactor(
-              item.unit.symbol,
-              item.inventoryItem.unit.symbol
-            ) ?? "0"
+          const conversionFactor = getUnitConversionFactor(
+            item.unit.symbol,
+            item.inventoryItem.unit.symbol
           );
-          const stockConsumption = actualConsumption
-            .times(conversionFactor)
-            .toDecimalPlaces(4);
-          const wastageQty = actualConsumption.greaterThan(expectedQty)
-            ? actualConsumption.minus(expectedQty)
-            : new Prisma.Decimal(0);
-          const totalCost = item.inventoryItem.averageUnitCost
-            .times(stockConsumption)
-            .toDecimalPlaces(2);
-          const recipeUnitCost = item.inventoryItem.averageUnitCost
-            .times(conversionFactor)
-            .toDecimalPlaces(4);
+          const actualConsumption = actualConsumptionByItemId.get(
+            item.inventoryItemId
+          );
+          if (!conversionFactor || actualConsumption === undefined) {
+            throw new Error("Production ingredient validation failed.");
+          }
+          const calculated = calculateProductionConsumption({
+            recipeQuantity: item.quantity,
+            plannedOutput: plannedQty,
+            recipeYield: recipe.yieldQty,
+            actualQuantity: new Prisma.Decimal(actualConsumption),
+            unitConversionFactor: conversionFactor,
+            averageStockUnitCost: item.inventoryItem.averageUnitCost,
+            stockBalance: item.inventoryItem.currentStock,
+          });
           return {
             item,
-            expectedQty,
-            actualConsumption,
-            stockConsumption,
-            wastageQty,
-            recipeUnitCost,
-            totalCost,
-            balanceAfter: item.inventoryItem.currentStock.minus(stockConsumption),
+            ...calculated,
           };
         });
         const insufficient = consumptionLines.find((line) =>
@@ -363,6 +396,7 @@ export async function recordProductionBatch(
               .dividedBy(outputStockAfter)
               .toDecimalPlaces(4);
 
+        await claimIdempotencyKey(tx, requestKey.data, "PRODUCTION_BATCH");
         const batch = await tx.productionBatch.create({
           data: {
             batchNumber: `PRD-${randomUUID().slice(0, 8).toUpperCase()}`,
@@ -381,9 +415,9 @@ export async function recordProductionBatch(
               create: consumptionLines.map((line) => ({
                 inventoryItemId: line.item.inventoryItem.id,
                 unitId: line.item.unitId,
-                expectedQty: line.expectedQty,
-                actualQty: line.actualConsumption,
-                wastageQty: line.wastageQty,
+                expectedQty: line.expectedQuantity,
+                actualQty: line.actualQuantity,
+                wastageQty: line.wastage,
                 unitCost: line.recipeUnitCost,
                 totalCost: line.totalCost,
               })),
@@ -458,6 +492,20 @@ export async function recordProductionBatch(
             data: { journalEntryId },
           });
         }
+        await tx.auditLog.create({
+          data: {
+            userId: session.userId,
+            action: "PRODUCTION_BATCH_RECORDED",
+            entityType: "ProductionBatch",
+            entityId: batch.id,
+            details: {
+              batchNumber: batch.batchNumber,
+              actualQty: actualQty.toString(),
+              totalBatchCost: totalBatchCost.toString(),
+            },
+          },
+        });
+        await completeIdempotencyKey(tx, requestKey.data, batch.id);
 
         return {
           error: false,
@@ -467,13 +515,16 @@ export async function recordProductionBatch(
       { isolationLevel: "Serializable" }
     );
   } catch (error) {
-    if (isSerializationConflict(error)) {
+    if (isUniqueConstraintError(error)) {
+      const replay = await findIdempotencyReplay(prisma, requestKey.data, "PRODUCTION_BATCH");
+      if (replay) result = { error: false, message: "Production batch was already recorded." };
+      else throw error;
+    } else if (isSerializationConflict(error)) {
       return {
         error: true,
         message: "Inventory changed during production. Refresh and try again.",
       };
-    }
-    throw error;
+    } else throw error;
   }
 
   if (!result.error) {

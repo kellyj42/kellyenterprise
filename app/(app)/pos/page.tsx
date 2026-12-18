@@ -1,8 +1,13 @@
 import { Suspense } from "react";
+import { randomUUID } from "node:crypto";
 import { connection } from "next/server";
 import { PointOfSale } from "@/components/pos/point-of-sale";
 import { formatKampalaDateTime } from "@/lib/timezones";
 import { prisma } from "@/lib/prisma";
+import {
+  getEnabledPaymentMethods,
+  SYSTEM_SETTINGS_SELECT,
+} from "@/lib/settings/system-settings";
 
 export const instant = false;
 
@@ -14,7 +19,8 @@ export default function PointOfSalePage() {
           Point of Sale
         </h1>
         <p className="mt-1 text-sm text-gray-500">
-          Complete cash sales, deduct finished-goods stock, and track each receipt.
+          Complete sales by any enabled payment method, deduct finished-goods stock,
+          and track each receipt.
         </p>
       </header>
 
@@ -28,7 +34,7 @@ export default function PointOfSalePage() {
 async function PointOfSaleData() {
   await connection();
 
-  const [cashSession, products, sales] = await Promise.all([
+  const [cashSession, products, sales, settings] = await Promise.all([
     prisma.cashSession.findFirst({
       where: { status: "OPEN" },
       orderBy: { openedAt: "desc" },
@@ -58,13 +64,20 @@ async function PointOfSaleData() {
         saleDate: true,
         totalAmount: true,
         items: { select: { id: true } },
+        payments: { select: { method: true }, take: 1 },
       },
+    }),
+    prisma.businessSettings.findUniqueOrThrow({
+      where: { id: "default" },
+      select: SYSTEM_SETTINGS_SELECT,
     }),
   ]);
 
   return (
     <PointOfSale
+      checkoutRequestKey={randomUUID()}
       hasOpenSession={Boolean(cashSession)}
+      enabledPaymentMethods={getEnabledPaymentMethods(settings)}
       products={products.flatMap((product) => {
         const inventoryItem = product.inventoryItem;
         if (
@@ -92,6 +105,8 @@ async function PointOfSaleData() {
         saleDate: formatKampalaDateTime(sale.saleDate),
         totalAmount: sale.totalAmount.toString(),
         itemCount: sale.items.length,
+        paymentMethod: sale.payments[0]?.method ?? "CASH",
+        reversalRequestKey: randomUUID(),
       }))}
     />
   );

@@ -39,6 +39,30 @@ export const productionBatchSchema = z.object({
   recipeId: idSchema,
   plannedQty: quantitySchema,
   actualQty: quantitySchema,
+  consumptions: z
+    .array(
+      z.object({
+        inventoryItemId: idSchema,
+        quantity: z
+          .string()
+          .trim()
+          .regex(
+            /^(?:0|[1-9]\d{0,9})(?:\.\d{1,4})?$/,
+            "Enter a valid actual ingredient quantity"
+          ),
+      })
+    )
+    .min(1, "Enter the actual quantity used for each recipe ingredient")
+    .max(50, "A production batch cannot contain more than 50 ingredients")
+    .superRefine((items, context) => {
+      const ids = items.map((item) => item.inventoryItemId);
+      if (new Set(ids).size !== ids.length) {
+        context.addIssue({
+          code: "custom",
+          message: "Each recipe ingredient can only be recorded once",
+        });
+      }
+    }),
   notes: z.string().trim().max(250).optional().or(z.literal("")),
 });
 

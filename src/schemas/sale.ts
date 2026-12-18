@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { idSchema } from "./common";
+import { paymentMethodSchema } from "./payment";
 
 const quantitySchema = z
   .string()
@@ -24,6 +25,12 @@ export const saleCheckoutSchema = z.object({
     .min(1, "Add at least one product to the sale")
     .max(50, "A sale cannot contain more than 50 product lines"),
   amountReceived: amountSchema,
+  paymentMethod: paymentMethodSchema,
+});
+
+export const saleReversalSchema = z.object({
+  saleId: idSchema,
+  reason: z.string().trim().min(3).max(250),
 });
 
 export type SaleCheckoutInput = z.infer<typeof saleCheckoutSchema>;

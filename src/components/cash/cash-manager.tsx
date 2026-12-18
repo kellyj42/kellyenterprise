@@ -14,6 +14,7 @@ import { initialFormActionState } from "@/lib/form-action-state";
 import { formatUGX } from "@/lib/currency";
 
 interface CashManagerProps {
+  requestKeys: { open: string; movement: string; close: string };
   activeSession: {
     id: string;
     openedAt: string;
@@ -66,6 +67,7 @@ function formatMovementType(type: string) {
 }
 
 export function CashManager({
+  requestKeys,
   activeSession,
   movements,
   recentSessions,
@@ -148,6 +150,7 @@ export function CashManager({
                 description="Owner deposits, withdrawals, and cash corrections are added to the audit trail."
               />
               <form action={movementAction} className="space-y-4">
+                <input type="hidden" name="requestKey" value={requestKeys.movement} />
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
                     <label
@@ -228,6 +231,7 @@ export function CashManager({
                 description="Count the cash drawer and compare it with the expected balance."
               />
               <form action={closeAction} className="space-y-4">
+                <input type="hidden" name="requestKey" value={requestKeys.close} />
                 <Input
                   id="actualCashCount"
                   name="actualCashCount"
@@ -341,6 +345,7 @@ export function CashManager({
             description="Enter the starting float before accepting or recording cash."
           />
           <form action={openAction} className="max-w-xl space-y-4">
+            <input type="hidden" name="requestKey" value={requestKeys.open} />
             <Input
               id="openingBalance"
               name="openingBalance"

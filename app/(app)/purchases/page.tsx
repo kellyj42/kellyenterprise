@@ -1,8 +1,13 @@
 import { Suspense } from "react";
+import { randomUUID } from "node:crypto";
 import { connection } from "next/server";
 import { PurchaseManager } from "@/components/purchasing/purchase-manager";
 import { formatKampalaDateTime } from "@/lib/timezones";
 import { prisma } from "@/lib/prisma";
+import {
+  getEnabledPaymentMethods,
+  SYSTEM_SETTINGS_SELECT,
+} from "@/lib/settings/system-settings";
 
 export const instant = false;
 
@@ -14,7 +19,7 @@ export default function PurchasesPage() {
           Purchasing
         </h1>
         <p className="mt-1 text-sm text-gray-500">
-          Record supplier purchases, receive stock, and track cash paid.
+          Record supplier purchases, receive stock, and track payments.
         </p>
       </header>
 
@@ -28,7 +33,7 @@ export default function PurchasesPage() {
 async function PurchaseData() {
   await connection();
 
-  const [inventory, units, suppliers, cashSession, purchases] = await Promise.all([
+  const [inventory, units, suppliers, cashSession, purchases, settings] = await Promise.all([
     prisma.inventoryItem.findMany({
       where: { isActive: true },
       orderBy: { name: "asc" },
@@ -73,12 +78,24 @@ async function PurchaseData() {
         paymentStatus: true,
         supplier: { select: { name: true } },
         items: { select: { id: true } },
+        payments: {
+          select: { paymentMethod: true },
+          orderBy: { paidAt: "asc" },
+        },
       },
+    }),
+    prisma.businessSettings.findUniqueOrThrow({
+      where: { id: "default" },
+      select: SYSTEM_SETTINGS_SELECT,
     }),
   ]);
 
   return (
     <PurchaseManager
+      requestKeys={{
+        purchase: randomUUID(),
+        payments: Object.fromEntries(purchases.map((purchase) => [purchase.id, randomUUID()])),
+      }}
       inventory={inventory.map((item) => ({
         ...item,
         currentStock: item.currentStock.toString(),
@@ -87,6 +104,7 @@ async function PurchaseData() {
       units={units}
       suppliers={suppliers}
       hasOpenSession={Boolean(cashSession)}
+      enabledPaymentMethods={getEnabledPaymentMethods(settings)}
       purchases={purchases.map((purchase) => ({
         ...purchase,
         purchaseDate: formatKampalaDateTime(purchase.purchaseDate),
@@ -94,6 +112,7 @@ async function PurchaseData() {
         amountPaid: purchase.amountPaid.toString(),
         itemCount: purchase.items.length,
         supplierName: purchase.supplier?.name ?? "No supplier",
+        paymentMethods: purchase.payments.map((payment) => payment.paymentMethod),
       }))}
     />
   );

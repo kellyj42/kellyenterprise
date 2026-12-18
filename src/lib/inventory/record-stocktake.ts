@@ -1,11 +1,13 @@
 import { Prisma } from "../../../generated/prisma/client";
 import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
+import { claimIdempotencyKey, completeIdempotencyKey } from "@/lib/accounting/idempotency";
 
 interface RecordStocktakeInput {
   inventoryItemId: string;
   countedQty: Prisma.Decimal;
   reason: string;
   createdById: string | null;
+  requestKey?: string;
 }
 
 export async function recordStocktakeInTransaction(
@@ -25,6 +27,22 @@ export async function recordStocktakeInTransaction(
   });
   if (!item?.isActive) {
     throw new Error("Choose an active inventory item.");
+  }
+
+  if (input.requestKey) {
+    const request = await claimIdempotencyKey(tx, input.requestKey, "STOCKTAKE");
+    if (request.replayed) {
+      const previous = await tx.stocktake.findUniqueOrThrow({
+        where: { id: request.sourceId },
+        select: { id: true, variance: true, inventoryItem: { select: { name: true } } },
+      });
+      return {
+        id: previous.id,
+        itemName: previous.inventoryItem.name,
+        variance: previous.variance,
+        alreadyRecorded: true,
+      };
+    }
   }
 
   const variance = input.countedQty.minus(item.currentStock);
@@ -81,14 +99,14 @@ export async function recordStocktakeInTransaction(
                 credit: new Prisma.Decimal(0),
               },
               {
-                accountCode: "6000",
+                accountCode: "5000",
                 debit: new Prisma.Decimal(0),
                 credit: varianceCost,
               },
             ]
           : [
               {
-                accountCode: "6000",
+                accountCode: "5000",
                 debit: varianceCost,
                 credit: new Prisma.Decimal(0),
               },
@@ -106,9 +124,28 @@ export async function recordStocktakeInTransaction(
     }
   }
 
+  if (input.requestKey) {
+    await completeIdempotencyKey(tx, input.requestKey, stocktake.id);
+  }
+  await tx.auditLog.create({
+    data: {
+      userId: input.createdById,
+      action: "STOCKTAKE_RECORDED",
+      entityType: "Stocktake",
+      entityId: stocktake.id,
+      details: {
+        inventoryItemId: item.id,
+        systemQty: item.currentStock.toString(),
+        countedQty: input.countedQty.toString(),
+        variance: variance.toString(),
+      },
+    },
+  });
+
   return {
     id: stocktake.id,
     itemName: item.name,
     variance,
+    alreadyRecorded: false,
   };
 }

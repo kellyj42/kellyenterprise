@@ -2,14 +2,58 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
-import { LogOut, Menu, X } from "lucide-react";
+import { createContext, useContext, useState } from "react";
+import { Bell, LogOut, Menu, X } from "lucide-react";
+import { formatUGX } from "@/lib/currency";
+import { MonitorWidget } from "@/components/monitor/monitor-widget";
 import { NAV_ITEMS } from "./nav-items";
+
+type Theme = "light" | "dark";
+
+const ThemeContext = createContext<{
+  theme: Theme;
+  setTheme: (theme: Theme) => void;
+} | null>(null);
+
+export function useAppTheme() {
+  const context = useContext(ThemeContext);
+  if (!context) {
+    throw new Error("useAppTheme must be used within the app shell");
+  }
+  return context;
+}
+
+interface AppNotifications {
+  fingerprint: string;
+  lowStock: {
+    count: number;
+    items: Array<{
+      id: string;
+      name: string;
+      currentStock: string;
+      unit: string;
+    }>;
+  };
+  unpaidPurchases: {
+    count: number;
+    outstandingAmount: number;
+    purchases: Array<{
+      id: string;
+      purchaseNumber: string;
+      supplierName: string;
+      amountOwed: string;
+    }>;
+  };
+}
 
 interface AppShellProps {
   ownerName: string;
   ownerEmail: string;
   ownerRole: string;
+  monitorEnabled: boolean;
+  notifications: AppNotifications;
+  clearedNotificationFingerprint: string | null;
+  initialTheme: Theme;
   children: React.ReactNode;
 }
 
@@ -17,12 +61,32 @@ export function AppShell({
   ownerName,
   ownerEmail,
   ownerRole,
+  monitorEnabled,
+  notifications,
+  clearedNotificationFingerprint,
+  initialTheme,
   children,
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [clearedFingerprint, setClearedFingerprint] = useState(
+    clearedNotificationFingerprint
+  );
+  const [theme, setThemeState] = useState<Theme>(initialTheme);
+  const activeNotificationCount =
+    notifications.lowStock.count + notifications.unpaidPurchases.count;
+  const notificationsCleared =
+    clearedFingerprint === notifications.fingerprint;
+  const notificationCount = notificationsCleared ? 0 : activeNotificationCount;
+
+  function setTheme(nextTheme: Theme) {
+    const secure = window.location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `theme-preference=${nextTheme}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+    setThemeState(nextTheme);
+  }
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -32,7 +96,11 @@ export function AppShell({
   }
 
   return (
-    <div className="flex min-h-screen bg-[#F8F9FB] text-gray-900">
+    <ThemeContext.Provider value={{ theme, setTheme }}>
+      <div
+        data-theme={theme}
+        className="flex min-h-screen bg-[#F8F9FB] text-gray-900"
+      >
       {/* Mobile backdrop */}
       {mobileOpen && (
         <div
@@ -67,7 +135,8 @@ export function AppShell({
           {NAV_ITEMS.filter(
             (item) =>
               item.available &&
-              (item.href !== "/users" || ownerRole === "OWNER")
+              ((item.href !== "/users" && item.href !== "/settings") ||
+                ownerRole === "OWNER")
           ).map((item) => {
             const Icon = item.icon;
             const active =
@@ -76,7 +145,10 @@ export function AppShell({
               <Link
                 key={item.href}
                 href={item.href}
-                onClick={() => setMobileOpen(false)}
+                onClick={() => {
+                  setMobileOpen(false);
+                  setNotificationsOpen(false);
+                }}
                 className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
                   active
                     ? "bg-amber-500 text-white shadow-2xs"
@@ -121,13 +193,162 @@ export function AppShell({
               Africa/Kampala (EAT) &bull; Currency: <strong className="text-gray-800">UGX</strong>
             </span>
           </div>
-
+          <div className="relative ml-auto">
+            <button
+              type="button"
+              aria-label={`Notifications${notificationCount ? `, ${notificationCount} active alerts` : ", none"}`}
+              aria-expanded={notificationsOpen}
+              onClick={() => setNotificationsOpen((open) => !open)}
+              className="relative rounded-xl p-2 text-gray-600 transition hover:bg-gray-100 hover:text-gray-900"
+            >
+              <Bell className="h-5 w-5" />
+              {notificationCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white"
+                >
+                  {notificationCount > 99 ? "99+" : notificationCount}
+                </span>
+              )}
+            </button>
+            {notificationsOpen && (
+              <div
+                aria-label="Notifications"
+                className="absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-xl"
+              >
+                <div className="border-b border-gray-100 px-4 py-3">
+                  <h2 className="text-sm font-bold text-gray-900">
+                    Notifications
+                  </h2>
+                  <p className="mt-0.5 text-xs text-gray-500">
+                    {notificationCount > 0
+                      ? `${notificationCount} item${notificationCount === 1 ? "" : "s"} need attention`
+                      : "You're all caught up."}
+                  </p>
+                </div>
+                {notificationCount === 0 ? (
+                  <p className="px-4 py-5 text-sm text-gray-500">
+                    {notificationsCleared
+                      ? "Notifications cleared. New or updated alerts will appear here."
+                      : "No current alerts."}
+                  </p>
+                ) : (
+                  <div className="max-h-[min(70vh,28rem)] overflow-y-auto divide-y divide-gray-100">
+                    {notifications.lowStock.count > 0 && (
+                      <Link
+                        href="/inventory"
+                        onClick={() => setNotificationsOpen(false)}
+                        className="block px-4 py-3 transition hover:bg-gray-50"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-sm font-semibold text-gray-900">
+                            Low or out of stock
+                          </p>
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800">
+                            {notifications.lowStock.count}
+                          </span>
+                        </div>
+                        <ul className="mt-2 space-y-1">
+                          {notifications.lowStock.items.map((item) => (
+                            <li
+                              key={item.id}
+                              className="truncate text-xs text-gray-600"
+                            >
+                              {item.name}: {item.currentStock} {item.unit}
+                            </li>
+                          ))}
+                          {notifications.lowStock.count >
+                            notifications.lowStock.items.length && (
+                            <li className="text-xs text-gray-500">
+                              +{" "}
+                              {notifications.lowStock.count -
+                                notifications.lowStock.items.length}{" "}
+                              more items
+                            </li>
+                          )}
+                        </ul>
+                        <p className="mt-2 text-xs font-semibold text-amber-700">
+                          View inventory
+                        </p>
+                      </Link>
+                    )}
+                    {notifications.unpaidPurchases.count > 0 && (
+                      <Link
+                        href="/purchases"
+                        onClick={() => setNotificationsOpen(false)}
+                        className="block px-4 py-3 transition hover:bg-gray-50"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-sm font-semibold text-gray-900">
+                            Supplier payments outstanding
+                          </p>
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800">
+                            {notifications.unpaidPurchases.count}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-gray-600">
+                          {formatUGX(
+                            notifications.unpaidPurchases.outstandingAmount
+                          )}{" "}
+                          owed across unpaid purchases
+                        </p>
+                        <ul className="mt-2 space-y-1">
+                          {notifications.unpaidPurchases.purchases.map(
+                            (purchase) => (
+                              <li
+                                key={purchase.id}
+                                className="truncate text-xs text-gray-600"
+                              >
+                                {purchase.purchaseNumber} ·{" "}
+                                {purchase.supplierName} ·{" "}
+                                {formatUGX(purchase.amountOwed)}
+                              </li>
+                            )
+                          )}
+                          {notifications.unpaidPurchases.count >
+                            notifications.unpaidPurchases.purchases.length && (
+                            <li className="text-xs text-gray-500">
+                              +{" "}
+                              {notifications.unpaidPurchases.count -
+                                notifications.unpaidPurchases.purchases.length}{" "}
+                              more purchases
+                            </li>
+                          )}
+                        </ul>
+                        <p className="mt-2 text-xs font-semibold text-amber-700">
+                          View purchases
+                        </p>
+                      </Link>
+                    )}
+                  </div>
+                )}
+                {notificationCount > 0 && (
+                  <div className="border-t border-gray-100 px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const secure =
+                          window.location.protocol === "https:" ? "; secure" : "";
+                        document.cookie = `cleared-notifications=${notifications.fingerprint}; path=/; max-age=2592000; samesite=lax${secure}`;
+                        setClearedFingerprint(notifications.fingerprint);
+                      }}
+                      className="text-xs font-semibold text-gray-600 hover:text-gray-900"
+                    >
+                      Clear notifications
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 lg:p-8">
           {children}
         </main>
       </div>
-    </div>
+        {monitorEnabled && <MonitorWidget />}
+      </div>
+    </ThemeContext.Provider>
   );
 }

@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { randomUUID } from "node:crypto";
 import { connection } from "next/server";
 import { ProductionManager } from "@/components/production/production-manager";
 import { formatKampalaDateTime } from "@/lib/timezones";
@@ -72,7 +73,11 @@ async function ProductionData() {
             quantity: true,
             unit: { select: { symbol: true } },
             inventoryItem: {
-              select: { name: true, unit: { select: { symbol: true } } },
+              select: {
+                id: true,
+                name: true,
+                unit: { select: { symbol: true } },
+              },
             },
           },
         },
@@ -89,12 +94,23 @@ async function ProductionData() {
         totalBatchCost: true,
         product: { select: { name: true, size: true } },
         recipe: { select: { name: true } },
+        consumptions: {
+          select: {
+            id: true,
+            expectedQty: true,
+            actualQty: true,
+            wastageQty: true,
+            unit: { select: { symbol: true } },
+            inventoryItem: { select: { name: true } },
+          },
+        },
       },
     }),
   ]);
 
   return (
     <ProductionManager
+      batchRequestKey={randomUUID()}
       products={products.flatMap((product) => {
         const inventoryItem = product.inventoryItem;
         if (
@@ -126,6 +142,7 @@ async function ProductionData() {
           .join(" "),
         ingredients: recipe.items.map((item) => ({
           id: item.id,
+          inventoryItemId: item.inventoryItem.id,
           unitId: item.unitId,
           name: item.inventoryItem.name,
           quantity: item.quantity.toString(),
@@ -141,6 +158,17 @@ async function ProductionData() {
           .filter(Boolean)
           .join(" "),
         recipeName: batch.recipe?.name ?? "Recipe unavailable",
+        consumptions: batch.consumptions.map((consumption) => ({
+          id: consumption.id,
+          name: consumption.inventoryItem.name,
+          expectedQty: consumption.expectedQty.toString(),
+          actualQty: consumption.actualQty.toString(),
+          varianceQty: consumption.actualQty
+            .minus(consumption.expectedQty)
+            .toString(),
+          wastageQty: consumption.wastageQty.toString(),
+          unit: consumption.unit.symbol,
+        })),
       }))}
     />
   );

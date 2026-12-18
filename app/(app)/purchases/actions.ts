@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { Prisma } from "../../../generated/prisma/client";
+import { PaymentMethod, Prisma } from "../../../generated/prisma/client";
 import {
   idSchema,
   purchasePaymentSchema,
@@ -13,8 +13,20 @@ import {
 } from "@/schemas";
 import { getSession } from "@/lib/auth";
 import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
+import {
+  claimIdempotencyKey,
+  completeIdempotencyKey,
+  findIdempotencyReplay,
+  isUniqueConstraintError,
+} from "@/lib/accounting/idempotency";
 import { prisma } from "@/lib/prisma";
+import { requestKeySchema } from "@/schemas/common";
 import { getUnitConversionFactor } from "@/lib/units/conversion";
+import {
+  isPaymentMethodEnabled,
+  PAYMENT_METHOD_ACCOUNT_CODES,
+  SYSTEM_SETTINGS_SELECT,
+} from "@/lib/settings/system-settings";
 import type { FormActionState } from "@/lib/form-action-state";
 
 function getText(formData: FormData, key: string): string {
@@ -142,12 +154,16 @@ export async function recordPurchase(
     supplierId: getText(formData, "supplierId"),
     notes: getText(formData, "notes"),
     amountPaid: getText(formData, "amountPaid") || "0",
+    paymentMethod: getText(formData, "paymentMethod"),
     items,
   });
-  if (!parsed.success) {
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid purchase.",
+      message: !requestKey.success
+        ? "Refresh the page before retrying this purchase."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid purchase.",
     };
   }
 
@@ -155,6 +171,16 @@ export async function recordPurchase(
   try {
     result = await prisma.$transaction(
       async (tx) => {
+        const previousRequest = await tx.idempotencyRequest.findUnique({
+          where: { requestKey: requestKey.data },
+          select: { operation: true, sourceId: true },
+        });
+        if (previousRequest) {
+          if (previousRequest.operation !== "PURCHASE" || !previousRequest.sourceId) {
+            return { error: true, message: "This request key was already used for another operation." };
+          }
+          return { error: false, message: "Purchase was already recorded." };
+        }
         const supplierId = parsed.data.supplierId || null;
         if (supplierId) {
           const supplier = await tx.supplier.findFirst({
@@ -241,32 +267,56 @@ export async function recordPurchase(
           };
         }
 
+        const rawPaymentMethod = parsed.data.paymentMethod;
+        if (amountPaid.greaterThan(0) && !rawPaymentMethod) {
+          return {
+            error: true,
+            message: "Choose a payment method for the amount paid.",
+          };
+        }
+        const paymentMethod = rawPaymentMethod || PaymentMethod.CASH;
         let cashSession: { id: string } | null = null;
         let cashBalance: Prisma.Decimal | null = null;
         if (amountPaid.greaterThan(0)) {
-          cashSession = await tx.cashSession.findFirst({
-            where: { status: "OPEN" },
-            orderBy: { openedAt: "desc" },
-            select: { id: true },
+          const settings = await tx.businessSettings.findUniqueOrThrow({
+            where: { id: "default" },
+            select: SYSTEM_SETTINGS_SELECT,
           });
-          if (!cashSession) {
+          if (!isPaymentMethodEnabled(settings, paymentMethod)) {
+            return {
+              error: true,
+              message: `Payment method ${paymentMethod} is disabled in Settings.`,
+            };
+          }
+          if (paymentMethod === PaymentMethod.CASH) {
+            cashSession = await tx.cashSession.findFirst({
+              where: { status: "OPEN" },
+              orderBy: { openedAt: "desc" },
+              select: { id: true },
+            });
+          }
+          if (paymentMethod === PaymentMethod.CASH && !cashSession) {
             return {
               error: true,
               message: "Open a cash session before paying for this purchase.",
             };
           }
-          const movementTotal = await tx.cashMovement.aggregate({
-            where: { cashSessionId: cashSession.id },
-            _sum: { amount: true },
-          });
-          cashBalance = movementTotal._sum.amount ?? new Prisma.Decimal(0);
-          if (amountPaid.greaterThan(cashBalance)) {
-            return {
-              error: true,
-              message: "Cash paid cannot exceed the current session balance.",
-            };
+          if (cashSession) {
+            const movementTotal = await tx.cashMovement.aggregate({
+              where: { cashSessionId: cashSession.id },
+              _sum: { amount: true },
+            });
+            cashBalance = movementTotal._sum.amount ?? new Prisma.Decimal(0);
+            if (amountPaid.greaterThan(cashBalance)) {
+              return {
+                error: true,
+                message: "Cash paid cannot exceed the current session balance.",
+              };
+            }
           }
         }
+
+        await claimIdempotencyKey(tx, requestKey.data, "PURCHASE");
 
         const purchaseNumber = `PUR-${randomUUID()
           .slice(0, 8)
@@ -296,6 +346,16 @@ export async function recordPurchase(
           },
           select: { id: true },
         });
+        if (amountPaid.greaterThan(0)) {
+          await tx.purchasePayment.create({
+            data: {
+              purchaseId: purchase.id,
+              amount: amountPaid,
+              paymentMethod,
+              createdById: session.userId,
+            },
+          });
+        }
 
         for (const line of validLines) {
           const stockAfter = line.inventoryItem.currentStock.plus(
@@ -369,7 +429,7 @@ export async function recordPurchase(
         );
         if (amountPaid.greaterThan(0)) {
           purchaseJournalLines.push({
-            accountCode: "1000",
+            accountCode: PAYMENT_METHOD_ACCOUNT_CODES[paymentMethod],
             debit: new Prisma.Decimal(0),
             credit: amountPaid,
           });
@@ -395,6 +455,7 @@ export async function recordPurchase(
           where: { id: purchase.id },
           data: { journalEntryId },
         });
+        await completeIdempotencyKey(tx, requestKey.data, purchase.id);
 
         return {
           error: false,
@@ -404,13 +465,16 @@ export async function recordPurchase(
       { isolationLevel: "Serializable" }
     );
   } catch (error) {
-    if (isSerializationConflict(error)) {
+    if (isUniqueConstraintError(error)) {
+      const replay = await findIdempotencyReplay(prisma, requestKey.data, "PURCHASE");
+      if (replay) result = { error: false, message: "Purchase was already recorded." };
+      else throw error;
+    } else if (isSerializationConflict(error)) {
       return {
         error: true,
         message: "Stock or cash changed during this purchase. Please try again.",
       };
-    }
-    throw error;
+    } else throw error;
   }
 
   if (!result.error) {
@@ -430,11 +494,15 @@ export async function recordPurchasePayment(
   const parsed = purchasePaymentSchema.safeParse({
     purchaseId: getText(formData, "purchaseId"),
     amount: getText(formData, "amount"),
+    paymentMethod: getText(formData, "paymentMethod"),
   });
-  if (!parsed.success) {
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid supplier payment.",
+      message: !requestKey.success
+        ? "Refresh the page before retrying this payment."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid supplier payment.",
     };
   }
 
@@ -442,6 +510,16 @@ export async function recordPurchasePayment(
   try {
     result = await prisma.$transaction(
       async (tx) => {
+        const previousRequest = await tx.idempotencyRequest.findUnique({
+          where: { requestKey: requestKey.data },
+          select: { operation: true, sourceId: true },
+        });
+        if (previousRequest) {
+          if (previousRequest.operation !== "PURCHASE_PAYMENT" || !previousRequest.sourceId) {
+            return { error: true, message: "This request key was already used for another operation." };
+          }
+          return { error: false, message: "Supplier payment was already recorded." };
+        }
         const purchase = await tx.purchase.findUnique({
           where: { id: parsed.data.purchaseId },
           select: {
@@ -464,29 +542,47 @@ export async function recordPurchasePayment(
           };
         }
 
-        const cashSession = await tx.cashSession.findFirst({
-          where: { status: "OPEN" },
-          orderBy: { openedAt: "desc" },
-          select: { id: true },
+        const settings = await tx.businessSettings.findUniqueOrThrow({
+          where: { id: "default" },
+          select: SYSTEM_SETTINGS_SELECT,
         });
-        if (!cashSession) {
+        if (!isPaymentMethodEnabled(settings, parsed.data.paymentMethod)) {
           return {
             error: true,
-            message: "Open a cash session before paying a supplier.",
+            message: `Payment method ${parsed.data.paymentMethod} is disabled in Settings.`,
           };
         }
 
-        const movementTotal = await tx.cashMovement.aggregate({
-          where: { cashSessionId: cashSession.id },
-          _sum: { amount: true },
-        });
-        const cashBalance = movementTotal._sum.amount ?? new Prisma.Decimal(0);
-        if (amount.greaterThan(cashBalance)) {
+        const cashSession =
+          parsed.data.paymentMethod === PaymentMethod.CASH
+            ? await tx.cashSession.findFirst({
+                where: { status: "OPEN" },
+                orderBy: { openedAt: "desc" },
+                select: { id: true },
+              })
+            : null;
+        if (parsed.data.paymentMethod === PaymentMethod.CASH && !cashSession) {
           return {
             error: true,
-            message: "Payment cannot exceed the current session cash balance.",
+            message: "Open a cash session before paying a supplier in cash.",
           };
         }
+        let cashBalance: Prisma.Decimal | null = null;
+        if (cashSession) {
+          const movementTotal = await tx.cashMovement.aggregate({
+            where: { cashSessionId: cashSession.id },
+            _sum: { amount: true },
+          });
+          cashBalance = movementTotal._sum.amount ?? new Prisma.Decimal(0);
+          if (amount.greaterThan(cashBalance)) {
+            return {
+              error: true,
+              message: "Payment cannot exceed the current session cash balance.",
+            };
+          }
+        }
+
+        await claimIdempotencyKey(tx, requestKey.data, "PURCHASE_PAYMENT");
 
         const updatedAmountPaid = purchase.amountPaid.plus(amount);
         await tx.purchase.update({
@@ -498,23 +594,33 @@ export async function recordPurchasePayment(
               : "PARTIAL",
           },
         });
-        const cashMovement = await tx.cashMovement.create({
+        const purchasePayment = await tx.purchasePayment.create({
           data: {
-            cashSessionId: cashSession.id,
-            type: "SUPPLIER_PAYMENT_OUT",
-            amount: amount.negated(),
-            description: `Payment for ${purchase.purchaseNumber}`,
-            referenceType: "PURCHASE",
-            referenceId: purchase.id,
+            purchaseId: purchase.id,
+            amount,
+            paymentMethod: parsed.data.paymentMethod,
             createdById: session.userId,
           },
-          select: { id: true },
         });
+        const cashMovement = cashSession
+          ? await tx.cashMovement.create({
+              data: {
+                cashSessionId: cashSession.id,
+                type: "SUPPLIER_PAYMENT_OUT",
+                amount: amount.negated(),
+                description: `Payment for ${purchase.purchaseNumber}`,
+                referenceType: "PURCHASE",
+                referenceId: purchase.id,
+                createdById: session.userId,
+              },
+              select: { id: true },
+            })
+          : null;
         const journalEntryId = await postJournalEntry(tx, {
           description: `Supplier payment for ${purchase.purchaseNumber}`,
-          sourceType: "CASH_MOVEMENT",
-          sourceId: cashMovement.id,
-          idempotencyKey: `cash-movement:${cashMovement.id}`,
+          sourceType: "PURCHASE_PAYMENT",
+          sourceId: purchasePayment.id,
+          idempotencyKey: `purchase-payment:${purchasePayment.id}`,
           createdById: session.userId,
           lines: [
             {
@@ -523,20 +629,26 @@ export async function recordPurchasePayment(
               credit: new Prisma.Decimal(0),
             },
             {
-              accountCode: "1000",
+              accountCode:
+                PAYMENT_METHOD_ACCOUNT_CODES[parsed.data.paymentMethod],
               debit: new Prisma.Decimal(0),
               credit: amount,
             },
           ],
         });
-        await tx.cashMovement.update({
-          where: { id: cashMovement.id },
-          data: { journalEntryId },
-        });
-        await tx.cashSession.update({
-          where: { id: cashSession.id },
-          data: { expectedClosingCash: cashBalance.minus(amount) },
-        });
+        if (cashMovement) {
+          await tx.cashMovement.update({
+            where: { id: cashMovement.id },
+            data: { journalEntryId },
+          });
+        }
+        if (cashSession && cashBalance) {
+          await tx.cashSession.update({
+            where: { id: cashSession.id },
+            data: { expectedClosingCash: cashBalance.minus(amount) },
+          });
+        }
+        await completeIdempotencyKey(tx, requestKey.data, purchasePayment.id);
 
         return {
           error: false,
@@ -546,13 +658,16 @@ export async function recordPurchasePayment(
       { isolationLevel: "Serializable" }
     );
   } catch (error) {
-    if (isSerializationConflict(error)) {
+    if (isUniqueConstraintError(error)) {
+      const replay = await findIdempotencyReplay(prisma, requestKey.data, "PURCHASE_PAYMENT");
+      if (replay) result = { error: false, message: "Supplier payment was already recorded." };
+      else throw error;
+    } else if (isSerializationConflict(error)) {
       return {
         error: true,
         message: "Purchase or cash changed during payment. Refresh and retry.",
       };
-    }
-    throw error;
+    } else throw error;
   }
 
   if (!result.error) {

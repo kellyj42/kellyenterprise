@@ -22,6 +22,7 @@ interface IngredientOption {
 }
 
 interface ProductionManagerProps {
+  batchRequestKey: string;
   units: Array<{ id: string; name: string; symbol: string }>;
   products: Array<{ id: string; name: string; size: string | null }>;
   ingredients: IngredientOption[];
@@ -33,6 +34,7 @@ interface ProductionManagerProps {
     productName: string;
     ingredients: Array<{
       id: string;
+      inventoryItemId: string;
       name: string;
       quantity: string;
       unitId: string;
@@ -47,6 +49,15 @@ interface ProductionManagerProps {
     totalBatchCost: string;
     productName: string;
     recipeName: string;
+    consumptions: Array<{
+      id: string;
+      name: string;
+      expectedQty: string;
+      actualQty: string;
+      varianceQty: string;
+      wastageQty: string;
+      unit: string;
+    }>;
   }>;
 }
 
@@ -75,7 +86,14 @@ function ActionMessage({
   );
 }
 
+function formatQuantity(value: string) {
+  return new Intl.NumberFormat("en-UG", {
+    maximumFractionDigits: 4,
+  }).format(Number(value));
+}
+
 export function ProductionManager({
+  batchRequestKey,
   units,
   products,
   ingredients,
@@ -86,6 +104,10 @@ export function ProductionManager({
     RecipeIngredient[]
   >([]);
   const [selectedIngredientId, setSelectedIngredientId] = useState("");
+  const [selectedBatchRecipeId, setSelectedBatchRecipeId] = useState("");
+  const [plannedBatchQty, setPlannedBatchQty] = useState("");
+  const [actualIngredientQuantities, setActualIngredientQuantities] =
+    useState<Record<string, string>>({});
   const [recipeState, recipeAction, recipePending] = useActionState(
     async (previousState: typeof initialFormActionState, formData: FormData) => {
       const result = await createRecipe(previousState, formData);
@@ -98,12 +120,35 @@ export function ProductionManager({
     initialFormActionState
   );
   const [batchState, batchAction, batchPending] = useActionState(
-    recordProductionBatch,
+    async (
+      previousState: typeof initialFormActionState,
+      formData: FormData
+    ) => {
+      const result = await recordProductionBatch(previousState, formData);
+      if (!result.error) {
+        setSelectedBatchRecipeId("");
+        setPlannedBatchQty("");
+        setActualIngredientQuantities({});
+      }
+      return result;
+    },
     initialFormActionState
   );
   const ingredientsById = new Map(
     ingredients.map((ingredient) => [ingredient.id, ingredient])
   );
+  const selectedBatchRecipe = recipes.find(
+    (recipe) => recipe.id === selectedBatchRecipeId
+  );
+
+  function getExpectedConsumption(
+    recipeQuantity: string,
+    recipeYield: string
+  ) {
+    const planned = Number(plannedBatchQty);
+    if (!Number.isFinite(planned) || planned <= 0) return "";
+    return ((Number(recipeQuantity) * planned) / Number(recipeYield)).toFixed(4);
+  }
 
   function addIngredient() {
     if (
@@ -129,10 +174,14 @@ export function ProductionManager({
     <div className="space-y-6">
       <div className="grid items-start gap-6 xl:grid-cols-2">
         <Card>
-          <CardHeader
-            title="Create recipe"
-            description="Choose recipe units such as g or ml; stock consumption is converted to the item's inventory unit."
-          />
+          <details open={products.length === 0 || ingredients.length === 0}>
+            <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+              Create recipe
+              <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+                Choose recipe units such as g or ml; stock consumption is
+                converted to the item&apos;s inventory unit.
+              </span>
+            </summary>
           {products.length === 0 || ingredients.length === 0 ? (
             <p className="text-sm text-amber-800">
               Create a product with finished-goods inventory and at least one
@@ -344,19 +393,25 @@ export function ProductionManager({
               />
             </form>
           )}
+          </details>
         </Card>
 
         <Card>
-          <CardHeader
-            title="Record production batch"
-            description="Ingredients are consumed for the greater of planned or actual output; finished stock is updated atomically."
-          />
+          <details open={recipes.length === 0}>
+            <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+              Record production batch
+              <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+                Expected ingredient use follows planned output. Enter actual
+                quantities used to record variances and wastage.
+              </span>
+            </summary>
           {recipes.length === 0 ? (
             <p className="text-sm text-gray-500">
               Create an active recipe before recording production.
             </p>
           ) : (
             <form action={batchAction} className="space-y-4">
+              <input type="hidden" name="requestKey" value={batchRequestKey} />
               <div>
                 <label
                   htmlFor="productionRecipe"
@@ -368,7 +423,11 @@ export function ProductionManager({
                   id="productionRecipe"
                   name="recipeId"
                   required
-                  defaultValue=""
+                  value={selectedBatchRecipeId}
+                  onChange={(event) => {
+                    setSelectedBatchRecipeId(event.target.value);
+                    setActualIngredientQuantities({});
+                  }}
                   className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
                 >
                   <option value="" disabled>
@@ -389,6 +448,8 @@ export function ProductionManager({
                   type="number"
                   min="0.0001"
                   step="0.0001"
+                  value={plannedBatchQty}
+                  onChange={(event) => setPlannedBatchQty(event.target.value)}
                   required
                 />
                 <Input
@@ -401,6 +462,88 @@ export function ProductionManager({
                   required
                 />
               </div>
+              {selectedBatchRecipe && (
+                <div className="space-y-3 rounded-xl border border-gray-200 p-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900">
+                      Actual ingredient quantities used
+                    </h3>
+                    <p className="mt-1 text-xs text-gray-500">
+                      Expected quantities are suggested from planned output.
+                      Replace each with the quantity actually used.
+                    </p>
+                  </div>
+                  {selectedBatchRecipe.ingredients.map((recipeIngredient) => {
+                    const inventoryItem = ingredientsById.get(
+                      recipeIngredient.inventoryItemId
+                    );
+                    const expectedQuantity = getExpectedConsumption(
+                      recipeIngredient.quantity,
+                      selectedBatchRecipe.yieldQty
+                    );
+                    const enteredQuantity =
+                      actualIngredientQuantities[
+                        recipeIngredient.inventoryItemId
+                      ] ?? expectedQuantity;
+                    return (
+                      <div
+                        key={recipeIngredient.id}
+                        className="grid gap-3 rounded-lg bg-gray-50 p-3 sm:grid-cols-[minmax(0,1fr)_10rem]"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-gray-900">
+                            {recipeIngredient.name}
+                          </p>
+                          <p className="mt-1 text-xs text-gray-500">
+                            Expected: {expectedQuantity || "enter planned output"}{" "}
+                            {recipeIngredient.unit}
+                            {inventoryItem && (
+                              <>
+                                {" "}
+                                · Stock: {inventoryItem.currentStock}{" "}
+                                {inventoryItem.unit.symbol}
+                              </>
+                            )}
+                          </p>
+                        </div>
+                        <Input
+                          id={`actual-consumption-${recipeIngredient.inventoryItemId}`}
+                          label={`Actual used (${recipeIngredient.unit})`}
+                          type="number"
+                          min="0"
+                          step="0.0001"
+                          value={enteredQuantity}
+                          onChange={(event) =>
+                            setActualIngredientQuantities((current) => ({
+                              ...current,
+                              [recipeIngredient.inventoryItemId]:
+                                event.target.value,
+                            }))
+                          }
+                          required
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <input
+                type="hidden"
+                name="consumptions"
+                value={JSON.stringify(
+                  selectedBatchRecipe
+                    ? selectedBatchRecipe.ingredients.map((item) => ({
+                        inventoryItemId: item.inventoryItemId,
+                        quantity:
+                          actualIngredientQuantities[item.inventoryItemId] ??
+                          getExpectedConsumption(
+                            item.quantity,
+                            selectedBatchRecipe.yieldQty
+                          ),
+                      }))
+                    : []
+                )}
+              />
               <div>
                 <label
                   htmlFor="batchNotes"
@@ -425,6 +568,7 @@ export function ProductionManager({
               />
             </form>
           )}
+          </details>
         </Card>
       </div>
 
@@ -503,6 +647,50 @@ export function ProductionManager({
                         {batch.productName}
                       </p>
                       <p className="text-xs text-gray-500">{batch.recipeName}</p>
+                      {batch.consumptions.length > 0 && (
+                        <details className="mt-2">
+                          <summary className="cursor-pointer text-xs font-semibold text-amber-700">
+                            Ingredient usage and variance
+                          </summary>
+                          <ul className="mt-2 space-y-2">
+                            {batch.consumptions.map((consumption) => {
+                              const variance = Number(consumption.varianceQty);
+                              const wastage = Number(consumption.wastageQty);
+                              return (
+                                <li
+                                  key={consumption.id}
+                                  className="rounded-lg bg-gray-50 p-2 text-xs"
+                                >
+                                  <p className="font-semibold text-gray-800">
+                                    {consumption.name}
+                                  </p>
+                                  <p className="mt-1 text-gray-600">
+                                    Expected {formatQuantity(consumption.expectedQty)}{" "}
+                                    {consumption.unit} · Used{" "}
+                                    {formatQuantity(consumption.actualQty)}{" "}
+                                    {consumption.unit}
+                                  </p>
+                                  <p
+                                    className={`mt-1 font-medium ${
+                                      variance > 0
+                                        ? "text-amber-800"
+                                        : variance < 0
+                                          ? "text-emerald-700"
+                                          : "text-gray-500"
+                                    }`}
+                                  >
+                                    Variance {variance > 0 ? "+" : ""}
+                                    {formatQuantity(consumption.varianceQty)}{" "}
+                                    {consumption.unit}
+                                    {wastage > 0 &&
+                                      ` · Wastage ${formatQuantity(consumption.wastageQty)} ${consumption.unit}`}
+                                  </p>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </details>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right text-sm text-gray-700">
                       {batch.actualQty}

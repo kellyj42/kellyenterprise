@@ -1,1 +1,103 @@
 @import "tailwindcss";
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+[data-theme="dark"] [class~="bg-white"],
+[data-theme="dark"] [class~="bg-white/90"] {
+  background-color: #111827;
+}
+
+[data-theme="dark"] [class~="bg-[#F8F9FB]"],
+[data-theme="dark"] [class~="bg-[#FAFAF7]"],
+[data-theme="dark"] [class~="bg-gray-50"] {
+  background-color: #0f172a;
+}
+
+[data-theme="dark"] [class~="bg-gray-100"] {
+  background-color: #1f2937;
+}
+
+[data-theme="dark"] [class~="bg-gray-200"] {
+  background-color: #374151;
+}
+
+[data-theme="dark"] [class~="text-gray-900"],
+[data-theme="dark"] [class~="text-gray-800"] {
+  color: #f3f4f6;
+}
+
+[data-theme="dark"] [class~="text-gray-700"],
+[data-theme="dark"] [class~="text-gray-600"] {
+  color: #d1d5db;
+}
+
+[data-theme="dark"] [class~="text-gray-500"],
+[data-theme="dark"] [class~="text-gray-400"] {
+  color: #9ca3af;
+}
+
+[data-theme="dark"] [class~="border-gray-100"],
+[data-theme="dark"] [class~="border-gray-200"],
+[data-theme="dark"] [class~="border-gray-300"] {
+  border-color: #374151;
+}
+
+[data-theme="dark"] [class~="hover:bg-gray-50"]:hover,
+[data-theme="dark"] [class~="hover:bg-gray-100"]:hover {
+  background-color: #1f2937;
+}
+
+[data-theme="dark"] [class~="hover:text-gray-900"]:hover {
+  color: #f9fafb;
+}
+
+[data-theme="dark"] [class~="bg-amber-50"],
+[data-theme="dark"] [class~="bg-amber-50/50"] {
+  background-color: #422006;
+}
+
+[data-theme="dark"] [class~="bg-amber-100"] {
+  background-color: #713f12;
+}
+
+[data-theme="dark"] [class~="bg-emerald-50"],
+[data-theme="dark"] [class~="bg-green-50"] {
+  background-color: #064e3b;
+}
+
+[data-theme="dark"] [class~="bg-red-50"] {
+  background-color: #7f1d1d;
+}
+
+[data-theme="dark"] [class~="bg-yellow-50"] {
+  background-color: #713f12;
+}
+
+[data-theme="dark"] [class~="text-amber-900"],
+[data-theme="dark"] [class~="text-amber-800"],
+[data-theme="dark"] [class~="text-amber-700"] {
+  color: #fde68a;
+}
+
+[data-theme="dark"] [class~="text-emerald-800"],
+[data-theme="dark"] [class~="text-emerald-700"],
+[data-theme="dark"] [class~="text-green-700"] {
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] [class~="text-red-700"],
+[data-theme="dark"] [class~="text-red-600"] {
+  color: #fca5a5;
+}
+
+[data-theme="dark"] [class~="border-amber-200"],
+[data-theme="dark"] [class~="border-amber-300"] {
+  border-color: #92400e;
+}
+
+[data-theme="dark"] [class~="border-red-100"],
+[data-theme="dark"] [class~="border-red-200"] {
+  border-color: #991b1b;
+}

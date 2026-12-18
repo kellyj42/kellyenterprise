@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { randomUUID } from "node:crypto";
 import { connection } from "next/server";
 import { CashManager } from "@/components/cash/cash-manager";
 import { prisma } from "@/lib/prisma";
@@ -98,6 +99,7 @@ async function CashData() {
         actualCashCount: session.actualCashCount?.toString() ?? "—",
         discrepancyAmount: session.discrepancyAmount?.toString() ?? "—",
       }))}
+      requestKeys={{ open: randomUUID(), movement: randomUUID(), close: randomUUID() }}
     />
   );
 }

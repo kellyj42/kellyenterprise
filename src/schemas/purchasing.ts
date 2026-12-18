@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { idSchema } from "./common";
+import { paymentMethodSchema } from "./payment";
 
 const quantitySchema = z
   .string()
@@ -38,6 +39,7 @@ export const purchaseSchema = z
     supplierId: idSchema.optional().or(z.literal("")),
     notes: z.string().trim().max(250).optional().or(z.literal("")),
     amountPaid: amountPaidSchema,
+    paymentMethod: paymentMethodSchema.optional().or(z.literal("")),
     items: z
       .array(
         z.object({
@@ -63,6 +65,7 @@ export const purchaseSchema = z
 
 export const purchasePaymentSchema = z.object({
   purchaseId: idSchema,
+  paymentMethod: paymentMethodSchema,
   amount: z
     .string()
     .trim()

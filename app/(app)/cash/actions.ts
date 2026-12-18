@@ -9,7 +9,15 @@ import {
   openCashSessionSchema,
 } from "@/schemas";
 import { getSession } from "@/lib/auth";
+import {
+  claimIdempotencyKey,
+  completeIdempotencyKey,
+  findIdempotencyReplay,
+  isUniqueConstraintError,
+} from "@/lib/accounting/idempotency";
+import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
 import { prisma } from "@/lib/prisma";
+import { requestKeySchema } from "@/schemas/common";
 import type { FormActionState } from "@/lib/form-action-state";
 
 function getText(formData: FormData, key: string): string {
@@ -39,11 +47,14 @@ export async function openCashSession(
     openingBalance: getText(formData, "openingBalance"),
     notes: getText(formData, "notes"),
   });
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
 
-  if (!parsed.success) {
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid opening balance.",
+      message: !requestKey.success
+        ? "Refresh the page and try opening the cash session again."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid opening balance.",
     };
   }
 
@@ -51,15 +62,38 @@ export async function openCashSession(
   try {
     result = await prisma.$transaction(
       async (tx) => {
+        const request = await claimIdempotencyKey(
+          tx,
+          requestKey.data,
+          "CASH_SESSION_OPEN"
+        );
+        if (request.replayed) {
+          return { error: false, message: "Cash session was already opened." };
+        }
         const existing = await tx.cashSession.findFirst({
           where: { status: "OPEN" },
           select: { id: true },
         });
         if (existing) {
+          await tx.idempotencyRequest.delete({ where: { requestKey: requestKey.data } });
           return { error: true, message: "A cash session is already open." };
         }
 
         const openingBalance = new Prisma.Decimal(parsed.data.openingBalance);
+        const previousClosedSession = await tx.cashSession.findFirst({
+          where: { status: "CLOSED" },
+          orderBy: { closedAt: "desc" },
+          select: { actualCashCount: true, expectedClosingCash: true },
+        });
+        const carriedCash = previousClosedSession?.actualCashCount ?? previousClosedSession?.expectedClosingCash;
+        if (carriedCash && !openingBalance.equals(carriedCash)) {
+          await tx.idempotencyRequest.delete({ where: { requestKey: requestKey.data } });
+          return {
+            error: true,
+            message: "Opening float must match the last physical cash count. Record any contribution, withdrawal, or variance as a cash movement.",
+          };
+        }
+        const isInitialFloat = !previousClosedSession && openingBalance.greaterThan(0);
         const cashSession = await tx.cashSession.create({
           data: {
             openingBalance,
@@ -69,7 +103,7 @@ export async function openCashSession(
           },
           select: { id: true },
         });
-        await tx.cashMovement.create({
+        const openingMovement = await tx.cashMovement.create({
           data: {
             cashSessionId: cashSession.id,
             type: "OPENING_FLOAT",
@@ -79,20 +113,48 @@ export async function openCashSession(
             referenceId: cashSession.id,
             createdById: session.userId,
           },
+          select: { id: true },
         });
+        if (isInitialFloat) {
+          const journalEntryId = await postJournalEntry(tx, {
+            description: "Initial cash float",
+            sourceType: "CASH_SESSION_OPENING",
+            sourceId: cashSession.id,
+            idempotencyKey: `cash-session-opening:${cashSession.id}`,
+            createdById: session.userId,
+            lines: [
+              { accountCode: "1000", debit: openingBalance, credit: new Prisma.Decimal(0) },
+              { accountCode: "3000", debit: new Prisma.Decimal(0), credit: openingBalance },
+            ],
+          });
+          await tx.cashMovement.update({
+            where: { id: openingMovement.id },
+            data: { journalEntryId },
+          });
+        }
+        await completeIdempotencyKey(tx, requestKey.data, cashSession.id);
 
         return { error: false, message: "Cash session opened." };
       },
       { isolationLevel: "Serializable" }
     );
   } catch (error) {
-    if (isSerializationConflict(error)) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const replay = await prisma.idempotencyRequest.findUnique({
+        where: { requestKey: requestKey.data },
+        select: { operation: true, sourceId: true },
+      });
+      if (replay?.operation === "CASH_SESSION_OPEN" && replay.sourceId) {
+        result = { error: false, message: "Cash session was already opened." };
+      } else {
+        throw error;
+      }
+    } else if (isSerializationConflict(error)) {
       return {
         error: true,
         message: "Another session was opened at the same time. Refresh and try again.",
       };
-    }
-    throw error;
+    } else throw error;
   }
 
   if (!result.error) revalidatePath("/cash");
@@ -110,11 +172,14 @@ export async function recordCashMovement(
     amount: getText(formData, "amount"),
     description: getText(formData, "description"),
   });
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
 
-  if (!parsed.success) {
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid cash movement.",
+      message: !requestKey.success
+        ? "Refresh the page and try recording the cash movement again."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid cash movement.",
     };
   }
 
@@ -122,6 +187,16 @@ export async function recordCashMovement(
   try {
     result = await prisma.$transaction(
       async (tx) => {
+        const priorRequest = await tx.idempotencyRequest.findUnique({
+          where: { requestKey: requestKey.data },
+          select: { operation: true, sourceId: true },
+        });
+        if (priorRequest) {
+          if (priorRequest.operation !== "CASH_MOVEMENT" || !priorRequest.sourceId) {
+            return { error: true, message: "This request key was already used for another operation." };
+          }
+          return { error: false, message: "Cash movement was already recorded." };
+        }
         const cashSession = await tx.cashSession.findFirst({
           where: { status: "OPEN" },
           orderBy: { openedAt: "desc" },
@@ -149,7 +224,16 @@ export async function recordCashMovement(
           };
         }
 
-        await tx.cashMovement.create({
+        const request = await claimIdempotencyKey(
+          tx,
+          requestKey.data,
+          "CASH_MOVEMENT"
+        );
+        if (request.replayed) {
+          return { error: false, message: "Cash movement was already recorded." };
+        }
+
+        const movement = await tx.cashMovement.create({
           data: {
             cashSessionId: cashSession.id,
             type: parsed.data.type,
@@ -158,24 +242,69 @@ export async function recordCashMovement(
             referenceType: "MANUAL_CASH_MOVEMENT",
             createdById: session.userId,
           },
+          select: { id: true },
+        });
+        const accountCode =
+          parsed.data.type === "OWNER_CONTRIBUTION"
+            ? "3000"
+            : parsed.data.type === "OWNER_WITHDRAWAL"
+              ? "3100"
+              : "6100";
+        const journalEntryId = await postJournalEntry(tx, {
+          description: `${parsed.data.type.replaceAll("_", " ")} · ${parsed.data.description}`,
+          sourceType: "CASH_MOVEMENT",
+          sourceId: movement.id,
+          idempotencyKey: `cash-movement:${movement.id}`,
+          createdById: session.userId,
+          lines: signedAmount.greaterThan(0)
+            ? [
+                { accountCode: "1000", debit: amount, credit: new Prisma.Decimal(0) },
+                { accountCode, debit: new Prisma.Decimal(0), credit: amount },
+              ]
+            : [
+                { accountCode, debit: amount, credit: new Prisma.Decimal(0) },
+                { accountCode: "1000", debit: new Prisma.Decimal(0), credit: amount },
+              ],
+        });
+        await tx.cashMovement.update({
+          where: { id: movement.id },
+          data: { journalEntryId },
+        });
+        await tx.auditLog.create({
+          data: {
+            userId: session.userId,
+            action: "CASH_MOVEMENT_RECORDED",
+            entityType: "CashMovement",
+            entityId: movement.id,
+            details: {
+              type: parsed.data.type,
+              amount: signedAmount.toString(),
+              description: parsed.data.description,
+              journalEntryId,
+            },
+          },
         });
         await tx.cashSession.update({
           where: { id: cashSession.id },
           data: { expectedClosingCash },
         });
+        await completeIdempotencyKey(tx, requestKey.data, movement.id);
 
         return { error: false, message: "Cash movement recorded." };
       },
       { isolationLevel: "Serializable" }
     );
   } catch (error) {
-    if (isSerializationConflict(error)) {
+    if (isUniqueConstraintError(error)) {
+      const replay = await findIdempotencyReplay(prisma, requestKey.data, "CASH_MOVEMENT");
+      if (replay) result = { error: false, message: "Cash movement was already recorded." };
+      else throw error;
+    } else if (isSerializationConflict(error)) {
       return {
         error: true,
         message: "Cash changed during this movement. Please try again.",
       };
-    }
-    throw error;
+    } else throw error;
   }
 
   if (!result.error) revalidatePath("/cash");
@@ -191,11 +320,14 @@ export async function closeCashSession(
     actualCashCount: getText(formData, "actualCashCount"),
     notes: getText(formData, "notes"),
   });
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
 
-  if (!parsed.success) {
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid cash count.",
+      message: !requestKey.success
+        ? "Refresh the page and try closing the cash session again."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid cash count.",
     };
   }
 
@@ -203,6 +335,16 @@ export async function closeCashSession(
   try {
     result = await prisma.$transaction(
       async (tx) => {
+        const priorRequest = await tx.idempotencyRequest.findUnique({
+          where: { requestKey: requestKey.data },
+          select: { operation: true, sourceId: true },
+        });
+        if (priorRequest) {
+          if (priorRequest.operation !== "CASH_SESSION_CLOSE" || !priorRequest.sourceId) {
+            return { error: true, message: "This request key was already used for another operation." };
+          }
+          return { error: false, message: "Cash session was already closed." };
+        }
         const cashSession = await tx.cashSession.findFirst({
           where: { status: "OPEN" },
           orderBy: { openedAt: "desc" },
@@ -219,6 +361,14 @@ export async function closeCashSession(
         const expectedClosingCash =
           movementTotal._sum.amount ?? new Prisma.Decimal(0);
         const actualCashCount = new Prisma.Decimal(parsed.data.actualCashCount);
+        const discrepancy = actualCashCount.minus(expectedClosingCash);
+        if (!discrepancy.isZero() && !parsed.data.notes?.trim()) {
+          return {
+            error: true,
+            message: "Add a note explaining the cash difference before closing this session.",
+          };
+        }
+        await claimIdempotencyKey(tx, requestKey.data, "CASH_SESSION_CLOSE");
         const updateResult = await tx.cashSession.updateMany({
           where: { id: cashSession.id, status: "OPEN" },
           data: {
@@ -233,21 +383,75 @@ export async function closeCashSession(
         });
 
         if (updateResult.count !== 1) {
+          await tx.idempotencyRequest.delete({ where: { requestKey: requestKey.data } });
           return { error: true, message: "This cash session is already closed." };
         }
+        if (!discrepancy.isZero()) {
+          const movement = await tx.cashMovement.create({
+            data: {
+              cashSessionId: cashSession.id,
+              type: "ADJUSTMENT",
+              amount: discrepancy,
+              description: `Cash over/short adjustment: ${parsed.data.notes}`,
+              referenceType: "CASH_SESSION_RECONCILIATION",
+              referenceId: cashSession.id,
+              createdById: session.userId,
+            },
+            select: { id: true },
+          });
+          const amount = discrepancy.abs();
+          const journalEntryId = await postJournalEntry(tx, {
+            description: `Cash reconciliation ${discrepancy.isPositive() ? "overage" : "shortage"}`,
+            sourceType: "CASH_RECONCILIATION",
+            sourceId: cashSession.id,
+            idempotencyKey: `cash-reconciliation:${cashSession.id}`,
+            createdById: session.userId,
+            lines: discrepancy.isPositive()
+              ? [
+                  { accountCode: "1000", debit: amount, credit: new Prisma.Decimal(0) },
+                  { accountCode: "6100", debit: new Prisma.Decimal(0), credit: amount },
+                ]
+              : [
+                  { accountCode: "6100", debit: amount, credit: new Prisma.Decimal(0) },
+                  { accountCode: "1000", debit: new Prisma.Decimal(0), credit: amount },
+                ],
+          });
+          await tx.cashMovement.update({
+            where: { id: movement.id },
+            data: { journalEntryId },
+          });
+        }
+        await tx.auditLog.create({
+          data: {
+            userId: session.userId,
+            action: "CASH_SESSION_CLOSED",
+            entityType: "CashSession",
+            entityId: cashSession.id,
+            details: {
+              expectedClosingCash: expectedClosingCash.toString(),
+              actualCashCount: actualCashCount.toString(),
+              discrepancy: discrepancy.toString(),
+              notes: parsed.data.notes || null,
+            },
+          },
+        });
+        await completeIdempotencyKey(tx, requestKey.data, cashSession.id);
 
         return { error: false, message: "Cash session closed." };
       },
       { isolationLevel: "Serializable" }
     );
   } catch (error) {
-    if (isSerializationConflict(error)) {
+    if (isUniqueConstraintError(error)) {
+      const replay = await findIdempotencyReplay(prisma, requestKey.data, "CASH_SESSION_CLOSE");
+      if (replay) result = { error: false, message: "Cash session was already closed." };
+      else throw error;
+    } else if (isSerializationConflict(error)) {
       return {
         error: true,
         message: "Cash changed during closing. Refresh and try again.",
       };
-    }
-    throw error;
+    } else throw error;
   }
 
   if (!result.error) revalidatePath("/cash");

@@ -97,6 +97,7 @@ export default async function ReportsPage({
     expenseCategories,
     productSales,
     journalGroups,
+    previousJournalGroups,
     recentJournalEntries,
     recentExpenses,
     legacySales,
@@ -194,13 +195,22 @@ export default async function ReportsPage({
         by: ["accountId"],
         where: {
           journalEntry: {
-            is: { status: "POSTED", entryDate: range },
+            is: { status: { in: ["POSTED", "REVERSED"] }, entryDate: range },
+          },
+        },
+        _sum: { debit: true, credit: true },
+      }),
+      prisma.journalLine.groupBy({
+        by: ["accountId"],
+        where: {
+          journalEntry: {
+            is: { status: { in: ["POSTED", "REVERSED"] }, entryDate: previousRange },
           },
         },
         _sum: { debit: true, credit: true },
       }),
       prisma.journalEntry.findMany({
-        where: { status: "POSTED", entryDate: range },
+        where: { status: { in: ["POSTED", "REVERSED"] }, entryDate: range },
         orderBy: { entryDate: "desc" },
         take: 12,
         select: {
@@ -248,7 +258,10 @@ export default async function ReportsPage({
       }),
     ]);
 
-  const accountIds = journalGroups.map((group) => group.accountId);
+  const accountIds = [...new Set([
+    ...journalGroups.map((group) => group.accountId),
+    ...previousJournalGroups.map((group) => group.accountId),
+  ])];
   const accounts = accountIds.length
     ? await prisma.account.findMany({
         where: { id: { in: accountIds } },
@@ -273,20 +286,33 @@ export default async function ReportsPage({
     }))
     .filter((group) => group.balance.greaterThan(0))
     .sort((left, right) => right.balance.comparedTo(left.balance));
-  const revenue = sales._sum.totalAmount ?? new Prisma.Decimal(0);
-  const costOfGoods = sales._sum.totalCogs ?? new Prisma.Decimal(0);
+  const accountBalance = (
+    groups: typeof journalGroups,
+    code: string,
+    normal: "DEBIT" | "CREDIT"
+  ) => groups.reduce((total, group) => {
+    if (accountById.get(group.accountId)?.code !== code) return total;
+    const debit = group._sum.debit ?? new Prisma.Decimal(0);
+    const credit = group._sum.credit ?? new Prisma.Decimal(0);
+    return total.plus(normal === "DEBIT" ? debit.minus(credit) : credit.minus(debit));
+  }, new Prisma.Decimal(0));
+  const revenue = accountBalance(journalGroups, "4000", "CREDIT")
+    .minus(accountBalance(journalGroups, "4100", "DEBIT"));
+  const costOfGoods = accountBalance(journalGroups, "5000", "DEBIT");
   const expenseTotal = expenses._sum.amount ?? new Prisma.Decimal(0);
   const grossProfit = revenue.minus(costOfGoods);
-  const netProfit = grossProfit.minus(expenseTotal);
-  const previousRevenue =
-    previousSales._sum.totalAmount ?? new Prisma.Decimal(0);
-  const previousCostOfGoods =
-    previousSales._sum.totalCogs ?? new Prisma.Decimal(0);
+  const cashOverShort = accountBalance(journalGroups, "6100", "DEBIT");
+  const ledgerOperatingExpenses = accountBalance(journalGroups, "6000", "DEBIT");
+  const netProfit = grossProfit.minus(ledgerOperatingExpenses).minus(cashOverShort);
+  const previousRevenue = accountBalance(previousJournalGroups, "4000", "CREDIT")
+    .minus(accountBalance(previousJournalGroups, "4100", "DEBIT"));
+  const previousCostOfGoods = accountBalance(previousJournalGroups, "5000", "DEBIT");
   const previousExpenseTotal =
     previousExpenses._sum.amount ?? new Prisma.Decimal(0);
   const previousNetProfit = previousRevenue
     .minus(previousCostOfGoods)
-    .minus(previousExpenseTotal);
+    .minus(accountBalance(previousJournalGroups, "6000", "DEBIT"))
+    .minus(accountBalance(previousJournalGroups, "6100", "DEBIT"));
   const ownerContribution =
     cashMovementGroups.find((group) => group.type === "OWNER_CONTRIBUTION")
       ?._sum.amount ?? new Prisma.Decimal(0);

@@ -143,9 +143,12 @@ async function DashboardData() {
       prisma.journalLine.findMany({
         where: {
           journalEntry: {
-            is: { status: "POSTED", entryDate: { gte: todayStart, lte: todayEnd } },
+            is: {
+              status: { in: ["POSTED", "REVERSED"] },
+              entryDate: { gte: todayStart, lte: todayEnd },
+            },
           },
-          account: { code: { in: ["4000", "4100", "5000", "6000"] } },
+          account: { code: { in: ["4000", "4100", "5000", "6000", "6100"] } },
         },
         select: {
           debit: true,
@@ -182,7 +185,7 @@ async function DashboardData() {
         : line.debit.minus(line.credit);
     ledgerBalances.set(line.account.code, balance.plus(amount));
   }
-  const profit = ["4000", "4100", "5000", "6000"].reduce(
+  const profit = ["4000", "4100", "5000", "6000", "6100"].reduce(
     (total, code) => total.plus(ledgerBalances.get(code) ?? 0),
     new Prisma.Decimal(0)
   );

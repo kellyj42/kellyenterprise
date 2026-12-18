@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { randomUUID } from "node:crypto";
 import { connection } from "next/server";
 import { InventoryManager } from "@/components/inventory/inventory-manager";
 import { formatKampalaDateTime } from "@/lib/timezones";
@@ -120,6 +121,7 @@ async function InventoryData() {
         itemSku: stocktake.inventoryItem.sku,
         unit: stocktake.inventoryItem.unit.symbol,
       }))}
+      requestKeys={{ adjustment: randomUUID(), stocktake: randomUUID() }}
     />
   );
 }

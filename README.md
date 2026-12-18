@@ -16,6 +16,22 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
+## K.E. Monitor
+
+The read-only business assistant uses the OpenAI Chat Completions API. Add
+`OPENAI_API_KEY` to `.env.local` or the server environment before using it.
+`OPENAI_MODEL` is optional and defaults to `gpt-4o-mini`. Keep provider
+credentials server-side; do not expose them in `NEXT_PUBLIC_*` variables or
+commit them to source control.
+
+Monitor business metrics are loaded through server-side Prisma tools. The
+assistant cannot create expenses, record production, post journal entries, or
+modify inventory.
+
+An active owner can enable or disable K.E. Monitor and the Cash, Bank Transfer,
+MTN Mobile Money, and Airtel Money payment methods from Settings. Payment-method
+availability is enforced in Point of Sale, Purchasing, and Expenses.
+
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.

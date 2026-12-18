@@ -6,7 +6,9 @@ import { Prisma } from "../../../generated/prisma/client";
 import { expenseSchema } from "@/schemas";
 import { getSession } from "@/lib/auth";
 import { recordExpenseInTransaction } from "@/lib/accounting/record-expense";
+import { findIdempotencyReplay, isUniqueConstraintError } from "@/lib/accounting/idempotency";
 import { prisma } from "@/lib/prisma";
+import { requestKeySchema } from "@/schemas/common";
 import type { FormActionState } from "@/lib/form-action-state";
 
 function getText(formData: FormData, key: string): string {
@@ -29,12 +31,16 @@ export async function recordExpense(
     expenseCategoryId: getText(formData, "expenseCategoryId"),
     description: getText(formData, "description"),
     amount: getText(formData, "amount"),
+    paymentMethod: getText(formData, "paymentMethod"),
     referenceNote: getText(formData, "referenceNote"),
   });
-  if (!parsed.success) {
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid expense.",
+      message: !requestKey.success
+        ? "Refresh the page before retrying this expense."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid expense.",
     };
   }
 
@@ -46,6 +52,7 @@ export async function recordExpense(
           amount: new Prisma.Decimal(parsed.data.amount),
           referenceNote: parsed.data.referenceNote || null,
           createdById: session.userId,
+          requestKey: requestKey.data,
         }),
       { isolationLevel: "Serializable" }
     );
@@ -56,9 +63,16 @@ export async function recordExpense(
     revalidatePath("/reports");
     return {
       error: false,
-      message: `Expense ${expense.expenseNumber} recorded.`,
+      message: expense.alreadyRecorded
+        ? `Expense ${expense.expenseNumber} was already recorded.`
+        : `Expense ${expense.expenseNumber} recorded.`,
     };
   } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      const replay = await findIdempotencyReplay(prisma, requestKey.data, "EXPENSE");
+      if (replay) return { error: false, message: "Expense was already recorded." };
+      throw error;
+    }
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2034"
@@ -71,11 +85,11 @@ export async function recordExpense(
     if (error instanceof Error && error.message.startsWith("Expense cannot")) {
       return { error: true, message: error.message };
     }
-    if (
-      error instanceof Error &&
-      (error.message.startsWith("Open a cash session") ||
-        error.message.startsWith("Choose an active"))
-    ) {
+    if (error instanceof Error && (
+      error.message.startsWith("Open a cash session") ||
+      error.message.startsWith("Choose an active") ||
+      error.message.startsWith("Payment method")
+    )) {
       return { error: true, message: error.message };
     }
     throw error;

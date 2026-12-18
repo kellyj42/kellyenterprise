@@ -6,9 +6,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { completeSale } from "../../../app/(app)/pos/actions";
+import { completeSale, reverseSale } from "../../../app/(app)/pos/actions";
 import { formatUGX } from "@/lib/currency";
 import { initialFormActionState } from "@/lib/form-action-state";
+import {
+  parsePaymentMethod,
+  PAYMENT_METHOD_LABELS,
+  type PaymentMethod,
+} from "@/lib/settings/system-settings";
 
 interface PosProduct {
   id: string;
@@ -21,7 +26,9 @@ interface PosProduct {
 }
 
 interface PointOfSaleProps {
+  checkoutRequestKey: string;
   hasOpenSession: boolean;
+  enabledPaymentMethods: PaymentMethod[];
   products: PosProduct[];
   recentSales: Array<{
     id: string;
@@ -29,6 +36,8 @@ interface PointOfSaleProps {
     saleDate: string;
     totalAmount: string;
     itemCount: number;
+    paymentMethod: PaymentMethod;
+    reversalRequestKey: string;
   }>;
 }
 
@@ -57,13 +66,19 @@ function ActionMessage({
 }
 
 export function PointOfSale({
+  checkoutRequestKey,
   hasOpenSession,
+  enabledPaymentMethods,
   products,
   recentSales,
 }: PointOfSaleProps) {
   const [cart, setCart] = useState<CartLine[]>([]);
   const [amountReceived, setAmountReceived] = useState("");
   const [receivedTouched, setReceivedTouched] = useState(false);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] =
+    useState<PaymentMethod | "">(
+      enabledPaymentMethods[0] ?? ""
+    );
   const [state, action, pending] = useActionState(
     async (previousState: typeof initialFormActionState, formData: FormData) => {
       const result = await completeSale(previousState, formData);
@@ -81,6 +96,17 @@ export function PointOfSale({
     const product = productsById.get(line.productId);
     return sum + Number(product?.sellingPrice ?? 0) * Number(line.quantity || 0);
   }, 0);
+  const paymentMethod =
+    selectedPaymentMethod !== "" &&
+    enabledPaymentMethods.includes(selectedPaymentMethod)
+      ? selectedPaymentMethod
+      : enabledPaymentMethods[0] ?? "";
+  const canAddProduct =
+    hasOpenSession ||
+    enabledPaymentMethods.some((method) => method !== "CASH");
+  const nonCashPaymentMethods = enabledPaymentMethods
+    .filter((method) => method !== "CASH")
+    .map((method) => PAYMENT_METHOD_LABELS[method]);
 
   function addProduct(productId: string) {
     setCart((current) => {
@@ -112,17 +138,33 @@ export function PointOfSale({
   }
 
   const checkoutDisabled =
-    pending || !hasOpenSession || products.length === 0 || cart.length === 0;
+    pending ||
+    !paymentMethod ||
+    (paymentMethod === "CASH" && !hasOpenSession) ||
+    products.length === 0 ||
+    cart.length === 0;
 
   return (
     <div className="space-y-6">
-      {!hasOpenSession && (
+      {!hasOpenSession && enabledPaymentMethods.includes("CASH") && (
         <Card>
           <p className="text-sm text-amber-800">
-            Open a cash session before taking sales.{" "}
-            <Link href="/cash" className="font-semibold underline">
-              Go to Cash &amp; Shifts
-            </Link>
+            Cash sales need an open till session.
+            {nonCashPaymentMethods.length > 0 &&
+              ` ${nonCashPaymentMethods.join(" and ")} sales do not affect till cash.`}{" "}
+            {!canAddProduct && (
+              <Link href="/cash" className="font-semibold underline">
+                Go to Cash &amp; Shifts
+              </Link>
+            )}
+          </p>
+        </Card>
+      )}
+      {enabledPaymentMethods.length === 0 && (
+        <Card>
+          <p role="alert" className="text-sm text-amber-800">
+            All payment methods are disabled. Re-enable one in Settings before
+            completing a sale.
           </p>
         </Card>
       )}
@@ -160,7 +202,7 @@ export function PointOfSale({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={!hasOpenSession}
+                    disabled={!canAddProduct}
                     onClick={() => addProduct(product.id)}
                   >
                     Add
@@ -182,6 +224,7 @@ export function PointOfSale({
             </p>
           ) : (
             <form action={action} className="space-y-4">
+              <input type="hidden" name="requestKey" value={checkoutRequestKey} />
               <input
                 type="hidden"
                 name="items"
@@ -240,23 +283,69 @@ export function PointOfSale({
                   <span>Total due</span>
                   <span>{formatUGX(total)}</span>
                 </div>
-                <Input
-                  id="amountReceived"
-                  name="amountReceived"
-                  label="Cash received (UGX)"
-                  type="number"
-                  min={total.toFixed(2)}
-                  step="0.01"
-                  required
-                  value={
-                    receivedTouched ? amountReceived : total.toFixed(2)
-                  }
-                  onChange={(event) => {
-                    setReceivedTouched(true);
-                    setAmountReceived(event.target.value);
-                  }}
-                  className="mt-4"
-                />
+                <div className="mt-4">
+                  <label
+                    htmlFor="salePaymentMethod"
+                    className="mb-1 block text-xs font-semibold text-gray-700"
+                  >
+                    Payment method
+                  </label>
+                  <select
+                    id="salePaymentMethod"
+                    name="paymentMethod"
+                    required
+                    value={paymentMethod}
+                    onChange={(event) => {
+                      const method = parsePaymentMethod(event.target.value);
+                      if (method && enabledPaymentMethods.includes(method)) {
+                        setSelectedPaymentMethod(method);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                  >
+                    {enabledPaymentMethods.length === 0 && (
+                      <option value="">No payment methods enabled</option>
+                    )}
+                    {enabledPaymentMethods.map((method) => (
+                      <option key={method} value={method}>
+                        {PAYMENT_METHOD_LABELS[method]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {paymentMethod === "CASH" ? (
+                  <Input
+                    id="amountReceived"
+                    name="amountReceived"
+                    label="Cash received (UGX)"
+                    type="number"
+                    min={total.toFixed(2)}
+                    step="0.01"
+                    required
+                    value={
+                      receivedTouched ? amountReceived : total.toFixed(2)
+                    }
+                    onChange={(event) => {
+                      setReceivedTouched(true);
+                      setAmountReceived(event.target.value);
+                    }}
+                    className="mt-4"
+                  />
+                ) : (
+                  <>
+                    <input
+                      type="hidden"
+                      name="amountReceived"
+                      value={total.toFixed(2)}
+                    />
+                    <p className="mt-3 text-xs text-gray-500">
+                      Record the exact sale total as paid by{" "}
+                      {paymentMethod
+                        ? PAYMENT_METHOD_LABELS[paymentMethod]
+                        : "the selected method"}.
+                    </p>
+                  </>
+                )}
               </div>
 
               <Button
@@ -264,7 +353,11 @@ export function PointOfSale({
                 className="w-full"
                 disabled={checkoutDisabled}
               >
-                {pending ? "Completing sale..." : "Complete cash sale"}
+                {pending
+                  ? "Completing sale..."
+                  : paymentMethod
+                    ? `Complete ${PAYMENT_METHOD_LABELS[paymentMethod]} sale`
+                    : "Complete sale"}
               </Button>
               <ActionMessage error={state.error} message={state.message} />
             </form>
@@ -290,7 +383,9 @@ export function PointOfSale({
                   <th className="px-4 py-3 font-semibold">Date</th>
                   <th className="px-4 py-3 text-right font-semibold">Lines</th>
                   <th className="px-4 py-3 text-right font-semibold">Total</th>
+                  <th className="px-4 py-3 text-right font-semibold">Paid by</th>
                   <th className="px-4 py-3 text-right font-semibold">Status</th>
+                  <th className="px-4 py-3 text-right font-semibold">Correction</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -308,8 +403,17 @@ export function PointOfSale({
                     <td className="px-4 py-3 text-right text-sm font-semibold text-gray-900">
                       {formatUGX(sale.totalAmount)}
                     </td>
+                    <td className="px-4 py-3 text-right text-sm text-gray-600">
+                      {PAYMENT_METHOD_LABELS[sale.paymentMethod]}
+                    </td>
                     <td className="px-4 py-3 text-right">
                       <Badge tone="success">Completed</Badge>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <SaleReversalForm
+                        saleId={sale.id}
+                        requestKey={sale.reversalRequestKey}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -319,5 +423,36 @@ export function PointOfSale({
         )}
       </Card>
     </div>
+  );
+}
+
+function SaleReversalForm({ saleId, requestKey }: { saleId: string; requestKey: string }) {
+  const [state, action, pending] = useActionState(reverseSale, initialFormActionState);
+  return (
+    <form
+      action={action}
+      className="flex min-w-52 flex-col items-end gap-2"
+      onSubmit={(event) => {
+        if (!window.confirm("Reverse this sale, refund the customer, and restore its stock?")) {
+          event.preventDefault();
+        }
+      }}
+    >
+      <input type="hidden" name="saleId" value={saleId} />
+      <input type="hidden" name="requestKey" value={requestKey} />
+      <input
+        name="reason"
+        required
+        minLength={3}
+        maxLength={250}
+        placeholder="Reason for reversal"
+        aria-label="Reason for sale reversal"
+        className="w-full rounded-lg border border-gray-200 px-2 py-1.5 text-xs"
+      />
+      <Button type="submit" size="sm" variant="outline" disabled={pending}>
+        {pending ? "Reversing..." : "Reverse sale"}
+      </Button>
+      <ActionMessage error={state.error} message={state.message} />
+    </form>
   );
 }

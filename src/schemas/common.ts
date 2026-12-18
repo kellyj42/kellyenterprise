@@ -26,3 +26,5 @@ export const nonNegativeQuantitySchema = z
   });
 
 export const idSchema = z.string().min(1, "ID is required");
+
+export const requestKeySchema = z.string().uuid();

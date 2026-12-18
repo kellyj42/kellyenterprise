@@ -1,0 +1,58 @@
+-pg-restored"
+
+# 1. Check PostgreSQL
+if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" != "true" ]; then
+    echo "Starting PostgreSQL..."
+    docker start "$CONTAINER" || exit 1
+else
+    echo "PostgreSQL is already running."
+fi
+
+# 2. Wait for PostgreSQL
+echo "Checking database readiness..."
+
+until docker exec "$CONTAINER" pg_isready -U postgres >/dev/null 2>&1; do
+    sleep 2
+done
+
+echo "Database is ready!"
+
+# 3. Check for an existing Next.js server
+if [ -f .next/dev/server.pid ]; then
+    PID=$(cat .next/dev/server.pid)
+
+    if kill -0 "$PID" 2>/dev/null; then
+        echo "Next.js is already running (PID: $PID)."
+        echo "Open your existing application in Codespaces."
+        exit 0
+    fi
+fi
+
+# 4. Start Next.js
+echo "Starting K.E application..."
+npm run dev#!/bin/bash
+
+echo "Starting K.E development environment..."
+
+CONTAINER="ke-business-pg-restored"
+
+# Start PostgreSQL if it is stopped
+if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" != "true" ]; then
+    echo "Starting PostgreSQL..."
+    docker start "$CONTAINER" || exit 1
+else
+    echo "PostgreSQL is already running."
+fi
+
+# Wait for PostgreSQL to become ready
+echo "Waiting for database..."
+
+until docker exec "$CONTAINER" pg_isready -U postgres >/dev/null 2>&1; do
+    sleep 2
+done
+
+echo "Database is ready!"
+
+# Start Next.js
+echo "Starting K.E application..."
+yarn dev

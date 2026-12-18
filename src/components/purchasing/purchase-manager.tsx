@@ -15,6 +15,10 @@ import {
 import { formatUGX } from "@/lib/currency";
 import { initialFormActionState } from "@/lib/form-action-state";
 import { getUnitConversionFactor } from "@/lib/units/conversion";
+import {
+  PAYMENT_METHOD_LABELS,
+  type PaymentMethod,
+} from "@/lib/settings/system-settings";
 
 interface InventoryOption {
   id: string;
@@ -33,6 +37,7 @@ interface PurchaseLine {
 }
 
 interface PurchaseManagerProps {
+  requestKeys: { purchase: string; payments: Record<string, string> };
   inventory: InventoryOption[];
   units: Array<{ id: string; name: string; symbol: string }>;
   suppliers: Array<{
@@ -44,6 +49,7 @@ interface PurchaseManagerProps {
     isActive: boolean;
   }>;
   hasOpenSession: boolean;
+  enabledPaymentMethods: PaymentMethod[];
   purchases: Array<{
     id: string;
     purchaseNumber: string;
@@ -53,6 +59,7 @@ interface PurchaseManagerProps {
     paymentStatus: "UNPAID" | "PARTIAL" | "PAID";
     itemCount: number;
     supplierName: string;
+    paymentMethods: PaymentMethod[];
   }>;
 }
 
@@ -77,50 +84,107 @@ function ActionMessage({
 
 function PurchasePaymentForm({
   purchaseId,
+  requestKey,
   remaining,
   hasOpenSession,
+  enabledPaymentMethods,
 }: {
   purchaseId: string;
+  requestKey: string;
   remaining: string;
   hasOpenSession: boolean;
+  enabledPaymentMethods: PaymentMethod[];
 }) {
+  const [selectedPaymentMethod, setSelectedPaymentMethod] =
+    useState<PaymentMethod | "">(enabledPaymentMethods[0] ?? "");
   const [state, action, pending] = useActionState(
     recordPurchasePayment,
     initialFormActionState
   );
+  const paymentMethod =
+    selectedPaymentMethod !== "" &&
+    enabledPaymentMethods.includes(selectedPaymentMethod)
+      ? selectedPaymentMethod
+      : enabledPaymentMethods[0] ?? "";
 
   return (
-    <form action={action} className="flex min-w-44 flex-col items-end gap-2">
-      <input type="hidden" name="purchaseId" value={purchaseId} />
-      <Input
-        id={`payment-${purchaseId}`}
-        name="amount"
-        aria-label="Supplier payment amount"
-        type="number"
-        min="0.01"
-        max={remaining}
-        step="0.01"
-        defaultValue={remaining}
-        required
-      />
-      <Button
-        type="submit"
-        size="sm"
-        variant="outline"
-        disabled={!hasOpenSession || pending}
-      >
-        {pending ? "Paying..." : "Record payment"}
-      </Button>
-      <ActionMessage error={state.error} message={state.message} />
-    </form>
+    <details className="min-w-44">
+      <summary className="cursor-pointer list-inside text-right text-xs font-semibold text-gray-700">
+        Record payment
+      </summary>
+      <form action={action} className="flex flex-col items-end gap-2 pt-2">
+        <input type="hidden" name="purchaseId" value={purchaseId} />
+        <input type="hidden" name="requestKey" value={requestKey} />
+        <select
+          name="paymentMethod"
+          aria-label="Supplier payment method"
+          value={paymentMethod}
+          onChange={(event) => {
+            const method = event.target.value;
+            if (
+              method === "CASH" ||
+              method === "BANK_TRANSFER" ||
+              method === "MTN_MOBILE_MONEY" ||
+              method === "AIRTEL_MONEY"
+            ) {
+              setSelectedPaymentMethod(method);
+            }
+          }}
+          required
+          className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs text-gray-900"
+        >
+          {enabledPaymentMethods.length === 0 && (
+            <option value="">No payment methods enabled</option>
+          )}
+          {enabledPaymentMethods.map((method) => (
+            <option key={method} value={method}>
+              {PAYMENT_METHOD_LABELS[method]}
+            </option>
+          ))}
+        </select>
+        <Input
+          id={`payment-${purchaseId}`}
+          name="amount"
+          aria-label="Supplier payment amount"
+          type="number"
+          min="0.01"
+          max={remaining}
+          step="0.01"
+          defaultValue={remaining}
+          required
+        />
+        <Button
+          type="submit"
+          size="sm"
+          variant="outline"
+          disabled={
+            pending ||
+            !paymentMethod ||
+            (paymentMethod === "CASH" && !hasOpenSession)
+          }
+        >
+          {pending
+            ? "Paying..."
+            : `Pay by ${paymentMethod ? PAYMENT_METHOD_LABELS[paymentMethod] : "..."}`}
+        </Button>
+        {paymentMethod === "CASH" && !hasOpenSession && (
+          <p className="text-right text-xs text-amber-800">
+            Open a cash session to pay with cash.
+          </p>
+        )}
+        <ActionMessage error={state.error} message={state.message} />
+      </form>
+    </details>
   );
 }
 
 export function PurchaseManager({
+  requestKeys,
   inventory,
   units,
   suppliers,
   hasOpenSession,
+  enabledPaymentMethods,
   purchases,
 }: PurchaseManagerProps) {
   const [supplierState, supplierAction, supplierPending] = useActionState(
@@ -145,6 +209,8 @@ export function PurchaseManager({
   const [lines, setLines] = useState<PurchaseLine[]>([]);
   const [selectedItemId, setSelectedItemId] = useState("");
   const [amountPaid, setAmountPaid] = useState("0");
+  const [selectedPaymentMethod, setSelectedPaymentMethod] =
+    useState<PaymentMethod | "">(enabledPaymentMethods[0] ?? "");
   const [purchaseState, purchaseAction, purchasePending] = useActionState(
     async (previousState: typeof initialFormActionState, formData: FormData) => {
       const result = await recordPurchase(previousState, formData);
@@ -174,6 +240,11 @@ export function PurchaseManager({
       ? null
       : Math.round(Number(amountPaid) * 100);
   const totalCents = Math.round(total * 100);
+  const purchasePaymentMethod =
+    selectedPaymentMethod !== "" &&
+    enabledPaymentMethods.includes(selectedPaymentMethod)
+      ? selectedPaymentMethod
+      : enabledPaymentMethods[0] ?? "";
   const paymentPreviewStyle =
     paidCents === null
       ? "border-gray-200 bg-gray-50 text-gray-700"
@@ -246,16 +317,21 @@ export function PurchaseManager({
     <div className="space-y-6">
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
         <Card>
-          <CardHeader
-            title="Record a purchase"
-            description="Enter quantities and unit cost in the purchase unit; stock and average costs are converted to the inventory unit."
-          />
+          <details open={inventory.length === 0}>
+            <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+              Record a purchase
+              <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+                Enter quantities and unit cost in the purchase unit; stock and
+                average costs are converted to the inventory unit.
+              </span>
+            </summary>
           {inventory.length === 0 ? (
             <p className="text-sm text-gray-500">
               Add an active inventory item before recording purchases.
             </p>
           ) : (
             <form action={purchaseAction} className="space-y-4">
+              <input type="hidden" name="requestKey" value={requestKeys.purchase} />
               <input
                 type="hidden"
                 name="items"
@@ -419,7 +495,7 @@ export function PurchaseManager({
                 </div>
               )}
 
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
                 <div>
                   <label
                     htmlFor="purchaseSupplier"
@@ -452,7 +528,47 @@ export function PurchaseManager({
                   onChange={(event) => setAmountPaid(event.target.value)}
                   required
                 />
+                <div>
+                  <label
+                    htmlFor="purchasePaymentMethod"
+                    className="mb-1 block text-xs font-semibold text-gray-700"
+                  >
+                    Paid using
+                  </label>
+                  <select
+                    id="purchasePaymentMethod"
+                    name="paymentMethod"
+                    value={purchasePaymentMethod}
+                    onChange={(event) => {
+                      const method = event.target.value;
+                      if (
+                        method === "CASH" ||
+                        method === "BANK_TRANSFER" ||
+                        method === "MTN_MOBILE_MONEY" ||
+                        method === "AIRTEL_MONEY"
+                      ) {
+                        setSelectedPaymentMethod(method);
+                      } else {
+                        setSelectedPaymentMethod("");
+                      }
+                    }}
+                    className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="">Select if paying now</option>
+                    {enabledPaymentMethods.map((method) => (
+                      <option key={method} value={method}>
+                        {PAYMENT_METHOD_LABELS[method]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+              {enabledPaymentMethods.length === 0 && (
+                <p className="text-xs text-amber-800">
+                  All payment methods are disabled. You can still record this
+                  purchase unpaid.
+                </p>
+              )}
               <div
                 aria-live="polite"
                 className={`rounded-xl border p-3 text-sm ${paymentPreviewStyle}`}
@@ -479,12 +595,13 @@ export function PurchaseManager({
                   </p>
                 )}
               </div>
-              {!hasOpenSession && (
+              {!hasOpenSession &&
+                enabledPaymentMethods.includes("CASH") && (
                 <p className="text-xs text-amber-800">
-                  No cash session is open. Purchases can be recorded unpaid;
-                  open a cash session to record a payment.
+                  Cash payments require an open session. Other enabled payment
+                  methods do not affect till cash.
                 </p>
-              )}
+                )}
               <div>
                 <label
                   htmlFor="purchaseNotes"
@@ -510,7 +627,14 @@ export function PurchaseManager({
               </div>
               <Button
                 type="submit"
-                disabled={purchasePending || lines.length === 0}
+                disabled={
+                  purchasePending ||
+                  lines.length === 0 ||
+                  (paidCents !== null &&
+                    paidCents > 0 &&
+                    (!purchasePaymentMethod ||
+                      (purchasePaymentMethod === "CASH" && !hasOpenSession)))
+                }
               >
                 {purchasePending ? "Recording purchase..." : "Record purchase"}
               </Button>
@@ -520,13 +644,17 @@ export function PurchaseManager({
               />
             </form>
           )}
+          </details>
         </Card>
 
         <Card>
-          <CardHeader
-            title="Add supplier"
-            description="Save supplier contact details for future purchases."
-          />
+          <details>
+            <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+              Add supplier
+              <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+                Save supplier contact details for future purchases.
+              </span>
+            </summary>
           <form action={supplierAction} className="space-y-4">
             <Input
               id="supplierName"
@@ -563,6 +691,7 @@ export function PurchaseManager({
               message={supplierState.message}
             />
           </form>
+          </details>
         </Card>
       </div>
 
@@ -603,17 +732,15 @@ export function PurchaseManager({
           }
         />
         {editingSupplier && (
-          <form
-            key={editingSupplier.id}
-            action={supplierUpdateAction}
-            className="mb-5 grid gap-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 sm:grid-cols-2"
-          >
+          <details key={editingSupplier.id} open className="mb-5">
+            <summary className="cursor-pointer list-inside rounded-xl border border-amber-200 bg-amber-50/50 p-4 text-sm font-bold text-gray-900">
+              Edit {editingSupplier.name}
+            </summary>
+            <form
+              action={supplierUpdateAction}
+              className="grid gap-4 rounded-b-xl border border-t-0 border-amber-200 bg-amber-50/50 p-4 sm:grid-cols-2"
+            >
             <input type="hidden" name="id" value={editingSupplier.id} />
-            <div className="sm:col-span-2">
-              <h3 className="text-sm font-bold text-gray-900">
-                Edit {editingSupplier.name}
-              </h3>
-            </div>
             <Input
               id="editSupplierName"
               name="name"
@@ -661,7 +788,8 @@ export function PurchaseManager({
                 message={supplierUpdateState.message}
               />
             </div>
-          </form>
+            </form>
+          </details>
         )}
         {visibleSuppliers.length === 0 ? (
           <p className="py-8 text-center text-sm text-gray-500">
@@ -761,6 +889,7 @@ export function PurchaseManager({
                   <th className="px-4 py-3 text-right font-semibold">Items</th>
                   <th className="px-4 py-3 text-right font-semibold">Total</th>
                   <th className="px-4 py-3 text-right font-semibold">Paid</th>
+                  <th className="px-4 py-3 text-right font-semibold">Paid by</th>
                   <th className="px-4 py-3 text-right font-semibold">Status</th>
                   <th className="px-4 py-3 text-right font-semibold">Payment</th>
                 </tr>
@@ -786,6 +915,17 @@ export function PurchaseManager({
                     <td className="px-4 py-3 text-right text-sm text-gray-800">
                       {formatUGX(purchase.amountPaid)}
                     </td>
+                    <td className="px-4 py-3 text-right text-xs text-gray-600">
+                      {purchase.paymentMethods.length > 0
+                        ? [
+                            ...new Set(
+                              purchase.paymentMethods.map(
+                                (method) => PAYMENT_METHOD_LABELS[method]
+                              )
+                            ),
+                          ].join(", ")
+                        : "Unpaid"}
+                    </td>
                     <td className="px-4 py-3 text-right">
                       <Badge
                         tone={
@@ -805,11 +945,13 @@ export function PurchaseManager({
                       ) : (
                         <PurchasePaymentForm
                           purchaseId={purchase.id}
+                          requestKey={requestKeys.payments[purchase.id]}
                           remaining={(
                             Number(purchase.totalAmount) -
                             Number(purchase.amountPaid)
                           ).toFixed(2)}
                           hasOpenSession={hasOpenSession}
+                          enabledPaymentMethods={enabledPaymentMethods}
                         />
                       )}
                     </td>

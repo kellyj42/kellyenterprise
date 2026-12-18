@@ -14,6 +14,7 @@ import {
 import { initialFormActionState } from "@/lib/form-action-state";
 
 interface InventoryManagerProps {
+  requestKeys: { adjustment: string; stocktake: string };
   units: Array<{ id: string; name: string; symbol: string }>;
   products: Array<{ id: string; name: string; size: string | null }>;
   items: Array<{
@@ -84,6 +85,7 @@ function formatMovementType(type: string) {
 }
 
 export function InventoryManager({
+  requestKeys,
   units,
   products,
   items,
@@ -139,10 +141,14 @@ export function InventoryManager({
     <div className="space-y-6">
       <div className="grid gap-6 xl:grid-cols-2">
         <Card>
-          <CardHeader
-            title="Add inventory item"
-            description="New items start with zero stock. Record an adjustment below to set the opening count."
-          />
+          <details open={units.length === 0}>
+            <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+              Add inventory item
+              <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+                New items start with zero stock. Record an adjustment below to
+                set the opening count.
+              </span>
+            </summary>
           {units.length === 0 ? (
             <p className="text-sm text-amber-700">
               No units of measure are configured. Run the database seed to add
@@ -251,19 +257,24 @@ export function InventoryManager({
               </div>
             </form>
           )}
+          </details>
         </Card>
 
         <Card>
-          <CardHeader
-            title="Adjust stock"
-            description="Every change records a reason and an audit movement."
-          />
+          <details open={activeItems.length === 0}>
+            <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+              Adjust stock
+              <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+                Every change records a reason and an audit movement.
+              </span>
+            </summary>
           {activeItems.length === 0 ? (
             <p className="text-sm text-gray-500">
               Add an active inventory item before recording a stock adjustment.
             </p>
           ) : (
             <form action={adjustmentAction} className="space-y-4">
+              <input type="hidden" name="requestKey" value={requestKeys.adjustment} />
               <div>
                 <label
                   htmlFor="adjustInventoryItemId"
@@ -343,20 +354,26 @@ export function InventoryManager({
               />
             </form>
           )}
+          </details>
         </Card>
       </div>
 
       <Card>
-        <CardHeader
-          title="Physical stocktake"
-          description="Count an item, review the variance, then reconcile the recorded stock to your count."
-        />
+        <details open={activeItems.length === 0}>
+          <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
+            Physical stocktake
+            <span className="mt-0.5 block pl-5 text-xs font-normal text-gray-500">
+              Count an item, review the variance, then reconcile the recorded
+              stock to your count.
+            </span>
+          </summary>
         {activeItems.length === 0 ? (
           <p className="text-sm text-gray-500">
             Add an active inventory item before recording a stocktake.
           </p>
         ) : (
           <form action={stocktakeAction} className="space-y-4">
+            <input type="hidden" name="requestKey" value={requestKeys.stocktake} />
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label
@@ -463,6 +480,7 @@ export function InventoryManager({
             />
           </form>
         )}
+        </details>
       </Card>
 
       <Card>

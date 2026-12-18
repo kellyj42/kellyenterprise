@@ -10,8 +10,16 @@ import {
   stocktakeSchema,
 } from "@/schemas";
 import { getSession } from "@/lib/auth";
+import {
+  claimIdempotencyKey,
+  completeIdempotencyKey,
+  findIdempotencyReplay,
+  isUniqueConstraintError,
+} from "@/lib/accounting/idempotency";
+import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
 import { recordStocktakeInTransaction } from "@/lib/inventory/record-stocktake";
 import { prisma } from "@/lib/prisma";
+import { requestKeySchema } from "@/schemas/common";
 import type { FormActionState } from "@/lib/form-action-state";
 
 function getText(formData: FormData, key: string): string {
@@ -113,11 +121,14 @@ export async function adjustStock(
     quantity: getText(formData, "quantity"),
     reason: getText(formData, "reason"),
   });
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
 
-  if (!parsed.success) {
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid stock adjustment.",
+      message: !requestKey.success
+        ? "Refresh the page before recording this stock adjustment."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid stock adjustment.",
     };
   }
 
@@ -125,9 +136,19 @@ export async function adjustStock(
   try {
     result = await prisma.$transaction(
       async (tx) => {
+        const priorRequest = await tx.idempotencyRequest.findUnique({
+          where: { requestKey: requestKey.data },
+          select: { operation: true, sourceId: true },
+        });
+        if (priorRequest) {
+          if (priorRequest.operation !== "STOCK_ADJUSTMENT" || !priorRequest.sourceId) {
+            return { error: true, message: "This request key was already used for another operation." };
+          }
+          return { error: false, message: "Stock adjustment was already recorded." };
+        }
         const item = await tx.inventoryItem.findUnique({
           where: { id: parsed.data.inventoryItemId },
-          select: { currentStock: true, averageUnitCost: true, isActive: true },
+          select: { currentStock: true, averageUnitCost: true, isActive: true, type: true, name: true },
         });
 
         if (!item?.isActive) {
@@ -144,11 +165,13 @@ export async function adjustStock(
           return { error: true, message: "Stock cannot be adjusted below zero." };
         }
 
+        await claimIdempotencyKey(tx, requestKey.data, "STOCK_ADJUSTMENT");
+
         await tx.inventoryItem.update({
           where: { id: parsed.data.inventoryItemId },
           data: { currentStock: nextStock },
         });
-        await tx.stockMovement.create({
+        const movement = await tx.stockMovement.create({
           data: {
             inventoryItemId: parsed.data.inventoryItemId,
             type:
@@ -166,14 +189,58 @@ export async function adjustStock(
             notes: parsed.data.reason,
             createdById: session.userId,
           },
+          select: { id: true },
         });
+        const adjustmentCost = item.averageUnitCost
+          .times(quantity)
+          .toDecimalPlaces(2);
+        let journalEntryId: string | null = null;
+        if (adjustmentCost.greaterThan(0)) {
+          const inventoryAccount = item.type === "RAW_MATERIAL" ? "1100" : "1200";
+          journalEntryId = await postJournalEntry(tx, {
+            description: `Stock ${parsed.data.direction === "IN" ? "increase" : "decrease"}: ${item.name}`,
+            sourceType: "STOCK_ADJUSTMENT",
+            sourceId: movement.id,
+            idempotencyKey: `stock-adjustment:${movement.id}`,
+            createdById: session.userId,
+            lines: parsed.data.direction === "IN"
+              ? [
+                  { accountCode: inventoryAccount, debit: adjustmentCost, credit: new Prisma.Decimal(0) },
+                  { accountCode: "5000", debit: new Prisma.Decimal(0), credit: adjustmentCost },
+                ]
+              : [
+                  { accountCode: "5000", debit: adjustmentCost, credit: new Prisma.Decimal(0) },
+                  { accountCode: inventoryAccount, debit: new Prisma.Decimal(0), credit: adjustmentCost },
+                ],
+          });
+        }
+        await tx.auditLog.create({
+          data: {
+            userId: session.userId,
+            action: "STOCK_ADJUSTED",
+            entityType: "StockMovement",
+            entityId: movement.id,
+            details: {
+              inventoryItemId: parsed.data.inventoryItemId,
+              direction: parsed.data.direction,
+              quantity: quantity.toString(),
+              reason: parsed.data.reason,
+              journalEntryId,
+            },
+          },
+        });
+        await completeIdempotencyKey(tx, requestKey.data, movement.id);
 
         return { error: false, message: "Stock adjustment recorded." };
       },
       { isolationLevel: "Serializable" }
     );
   } catch (error) {
-    if (
+    if (isUniqueConstraintError(error)) {
+      const replay = await findIdempotencyReplay(prisma, requestKey.data, "STOCK_ADJUSTMENT");
+      if (replay) result = { error: false, message: "Stock adjustment was already recorded." };
+      else throw error;
+    } else if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2034"
     ) {
@@ -181,8 +248,7 @@ export async function adjustStock(
         error: true,
         message: "Stock changed during this adjustment. Please try again.",
       };
-    }
-    throw error;
+    } else throw error;
   }
 
   if (!result.error) revalidatePath("/inventory");
@@ -199,10 +265,13 @@ export async function recordStocktake(
     countedQty: getText(formData, "countedQty"),
     reason: getText(formData, "reason"),
   });
-  if (!parsed.success) {
+  const requestKey = requestKeySchema.safeParse(getText(formData, "requestKey"));
+  if (!parsed.success || !requestKey.success) {
     return {
       error: true,
-      message: parsed.error.issues[0]?.message ?? "Invalid stocktake count.",
+      message: !requestKey.success
+        ? "Refresh the page before recording this stocktake."
+        : (!parsed.success ? parsed.error.issues[0]?.message : undefined) ?? "Invalid stocktake count.",
     };
   }
 
@@ -215,11 +284,14 @@ export async function recordStocktake(
           countedQty: new Prisma.Decimal(parsed.data.countedQty),
           reason: parsed.data.reason,
           createdById: session.userId,
+          requestKey: requestKey.data,
         });
 
         return {
           error: false,
-          message: stocktake.variance.isZero()
+          message: stocktake.alreadyRecorded
+            ? "Stocktake was already recorded."
+            : stocktake.variance.isZero()
             ? `Count for ${stocktake.itemName} matched system stock.`
             : `Count for ${stocktake.itemName} recorded; stock adjusted by ${stocktake.variance.toFixed(4)}.`,
         };
@@ -227,7 +299,11 @@ export async function recordStocktake(
       { isolationLevel: "Serializable" }
     );
   } catch (error) {
-    if (
+    if (isUniqueConstraintError(error)) {
+      const replay = await findIdempotencyReplay(prisma, requestKey.data, "STOCKTAKE");
+      if (replay) result = { error: false, message: "Stocktake was already recorded." };
+      else throw error;
+    } else if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2034"
     ) {
@@ -235,11 +311,9 @@ export async function recordStocktake(
         error: true,
         message: "Stock changed during the count. Refresh and recount the item.",
       };
-    }
-    if (error instanceof Error && error.message.startsWith("Choose an active")) {
+    } else if (error instanceof Error && error.message.startsWith("Choose an active")) {
       return { error: true, message: error.message };
-    }
-    throw error;
+    } else throw error;
   }
 
   if (!result.error) {

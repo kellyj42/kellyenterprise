@@ -6,4 +6,5 @@ export * from "./sale";
 export * from "./purchasing";
 export * from "./production";
 export * from "./expense";
+export * from "./payment";
 export * from "./user";
