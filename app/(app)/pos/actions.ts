@@ -13,6 +13,7 @@ import {
   isUniqueConstraintError,
 } from "@/lib/accounting/idempotency";
 import { prisma } from "@/lib/prisma";
+import { writeAuditLog } from "@/lib/audit-log";
 import { requestKeySchema } from "@/schemas/common";
 import {
   isPaymentMethodEnabled,
@@ -350,6 +351,7 @@ export async function completeSale(
           where: { id: sale.id },
           data: { saleJournalEntryId, cogsJournalEntryId },
         });
+        await writeAuditLog(tx, { userId: session.userId, action: "SALE_COMPLETED", entityType: "Sale", entityId: sale.id, details: { receiptNumber, totalAmount: subtotalAmount.toString(), paymentMethod: parsed.data.paymentMethod, itemCount: lines.length } });
         await completeIdempotencyKey(tx, requestKey.data, sale.id);
 
         return {

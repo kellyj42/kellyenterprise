@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import {
   createCategory,
   createProduct,
+  linkProductInventory,
   setProductActive,
   updateProduct,
 } from "../../../app/(app)/products/actions";
@@ -24,6 +25,7 @@ interface ProductCatalogProps {
     isActive: boolean;
     categoryId: string | null;
     categoryName: string | null;
+    hasFinishedGoods: boolean;
   }>;
 }
 
@@ -69,6 +71,7 @@ export function ProductCatalog({ categories, products }: ProductCatalogProps) {
     createCategory,
     initialFormActionState
   );
+  const [linkState, linkAction, linkPending] = useActionState(linkProductInventory, initialFormActionState);
   const visibleProducts = products.filter(
     (product) => product.isActive !== showInactive
   );
@@ -361,6 +364,13 @@ export function ProductCatalog({ categories, products }: ProductCatalogProps) {
                     </td>
                     <td className="px-4 py-3 text-sm text-gray-600">
                       {product.categoryName ?? "—"}
+                      {!product.hasFinishedGoods && (
+                        <form action={linkAction} className="mt-2">
+                          <input type="hidden" name="productId" value={product.id} />
+                          <Button type="submit" size="sm" variant="outline" disabled={linkPending}>Link finished-goods stock</Button>
+                          <ActionMessage error={linkState.error} message={linkState.message} />
+                        </form>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right text-sm text-gray-900">
                       {new Intl.NumberFormat("en-UG", {

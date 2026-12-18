@@ -4,6 +4,7 @@ import { useActionState, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
+import { SectionJump } from "@/components/ui/section-jump";
 import { Input } from "@/components/ui/input";
 import {
   createSupplier,
@@ -315,7 +316,12 @@ export function PurchaseManager({
 
   return (
     <div className="space-y-6">
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
+      <SectionJump sections={[
+        { id: "purchase-actions", label: "Record purchase or add supplier" },
+        { id: "purchase-suppliers", label: "Supplier directory" },
+        { id: "purchase-history", label: "Recent purchases" },
+      ]} />
+      <div id="purchase-actions" className="scroll-mt-24 grid items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
         <Card>
           <details open={inventory.length === 0}>
             <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
@@ -695,7 +701,7 @@ export function PurchaseManager({
         </Card>
       </div>
 
-      <Card>
+      <Card id="purchase-suppliers">
         <CardHeader
           title="Supplier directory"
           description={`${visibleSuppliers.length} ${showInactiveSuppliers ? "deactivated" : "active"} supplier${visibleSuppliers.length === 1 ? "" : "s"}`}
@@ -869,7 +875,7 @@ export function PurchaseManager({
         )}
       </Card>
 
-      <Card>
+      <Card id="purchase-history">
         <CardHeader
           title="Recent purchases"
           description="Latest received inventory and payment status"

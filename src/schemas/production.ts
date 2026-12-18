@@ -37,8 +37,10 @@ export const recipeSchema = z
 
 export const productionBatchSchema = z.object({
   recipeId: idSchema,
+  productionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter a valid production date"),
   plannedQty: quantitySchema,
   actualQty: quantitySchema,
+  wastageQty: z.string().trim().regex(/^(?:0|[1-9]\d{0,9})(?:\.\d{1,4})?$/, "Enter valid output wastage"),
   consumptions: z
     .array(
       z.object({

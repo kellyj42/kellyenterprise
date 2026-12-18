@@ -3,13 +3,16 @@ import { ReactNode } from "react";
 export function Card({
   children,
   className = "",
+  id,
 }: {
   children: ReactNode;
   className?: string;
+  id?: string;
 }) {
   return (
     <div
-      className={`rounded-2xl border border-gray-200 bg-white p-6 shadow-2xs ${className}`}
+      id={id}
+      className={`scroll-mt-24 rounded-2xl border border-gray-200 bg-white p-6 shadow-2xs ${className}`}
     >
       {children}
     </div>

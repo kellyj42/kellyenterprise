@@ -43,6 +43,7 @@ async function ProductCatalogData() {
         sellingPrice: true,
         isActive: true,
         categoryId: true,
+        inventoryItem: { select: { type: true } },
         category: { select: { name: true } },
       },
     }),
@@ -55,6 +56,7 @@ async function ProductCatalogData() {
         ...product,
         sellingPrice: product.sellingPrice.toString(),
         categoryName: product.category?.name ?? null,
+        hasFinishedGoods: product.inventoryItem?.type === "FINISHED_GOOD",
       }))}
     />
   );

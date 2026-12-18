@@ -55,7 +55,7 @@ async function PointOfSaleData() {
       },
     }),
     prisma.sale.findMany({
-      where: { status: "COMPLETED" },
+      where: { status: { in: ["COMPLETED", "REVERSED"] } },
       orderBy: { saleDate: "desc" },
       take: 20,
       select: {
@@ -63,6 +63,7 @@ async function PointOfSaleData() {
         receiptNumber: true,
         saleDate: true,
         totalAmount: true,
+        status: true,
         items: { select: { id: true } },
         payments: { select: { method: true }, take: 1 },
       },
@@ -104,6 +105,7 @@ async function PointOfSaleData() {
         ...sale,
         saleDate: formatKampalaDateTime(sale.saleDate),
         totalAmount: sale.totalAmount.toString(),
+        status: sale.status,
         itemCount: sale.items.length,
         paymentMethod: sale.payments[0]?.method ?? "CASH",
         reversalRequestKey: randomUUID(),

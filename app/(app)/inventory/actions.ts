@@ -19,6 +19,7 @@ import {
 import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
 import { recordStocktakeInTransaction } from "@/lib/inventory/record-stocktake";
 import { prisma } from "@/lib/prisma";
+import { writeAuditLog } from "@/lib/audit-log";
 import { requestKeySchema } from "@/schemas/common";
 import type { FormActionState } from "@/lib/form-action-state";
 
@@ -37,7 +38,7 @@ export async function createInventoryItem(
   _previousState: FormActionState,
   formData: FormData
 ): Promise<FormActionState> {
-  await requireSession();
+  const session = await requireSession();
 
   const parsed = inventoryItemSchema.safeParse({
     sku: getText(formData, "sku"),
@@ -81,7 +82,8 @@ export async function createInventoryItem(
   }
 
   try {
-    await prisma.inventoryItem.create({
+    await prisma.$transaction(async (tx) => {
+      const item = await tx.inventoryItem.create({
       data: {
         sku: parsed.data.sku,
         name: parsed.data.name,
@@ -91,6 +93,9 @@ export async function createInventoryItem(
         reorderLevel: parsed.data.reorderLevel,
         isActive: true,
       },
+        select: { id: true },
+      });
+      await writeAuditLog(tx, { userId: session.userId, action: "INVENTORY_ITEM_CREATED", entityType: "InventoryItem", entityId: item.id, details: { sku: parsed.data.sku, type: parsed.data.type, unitId: parsed.data.unitId } });
     });
   } catch (error) {
     if (
@@ -329,7 +334,7 @@ export async function recordStocktake(
 export async function setInventoryItemActive(
   formData: FormData
 ): Promise<void> {
-  await requireSession();
+  const session = await requireSession();
 
   const id = idSchema.parse(getText(formData, "id"));
   const isActiveValue = getText(formData, "isActive");
@@ -337,9 +342,9 @@ export async function setInventoryItemActive(
     throw new Error("Invalid inventory item status.");
   }
 
-  await prisma.inventoryItem.update({
-    where: { id },
-    data: { isActive: isActiveValue === "true" },
+  await prisma.$transaction(async (tx) => {
+    await tx.inventoryItem.update({ where: { id }, data: { isActive: isActiveValue === "true" } });
+    await writeAuditLog(tx, { userId: session.userId, action: isActiveValue === "true" ? "INVENTORY_ITEM_ACTIVATED" : "INVENTORY_ITEM_DEACTIVATED", entityType: "InventoryItem", entityId: id });
   });
 
   revalidatePath("/inventory");

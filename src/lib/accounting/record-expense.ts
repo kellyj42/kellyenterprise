@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PaymentMethod, Prisma } from "../../../generated/prisma/client";
 import { postJournalEntry } from "./post-journal-entry";
+import { writeAuditLog } from "@/lib/audit-log";
 import { claimIdempotencyKey, completeIdempotencyKey } from "./idempotency";
 import {
   isPaymentMethodEnabled,
@@ -155,6 +156,13 @@ export async function recordExpenseInTransaction(
       data: { journalEntryId },
     });
   }
+  await writeAuditLog(tx, {
+    userId: input.createdById,
+    action: "EXPENSE_RECORDED",
+    entityType: "Expense",
+    entityId: expense.id,
+    details: { expenseNumber, amount: input.amount.toString(), paymentMethod: input.paymentMethod, categoryId: category.id },
+  });
 
   if (input.requestKey) {
     await completeIdempotencyKey(tx, input.requestKey, expense.id);

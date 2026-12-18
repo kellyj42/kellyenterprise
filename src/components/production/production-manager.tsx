@@ -4,6 +4,7 @@ import { useActionState, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
+import { SectionJump } from "@/components/ui/section-jump";
 import { Input } from "@/components/ui/input";
 import {
   createRecipe,
@@ -46,6 +47,7 @@ interface ProductionManagerProps {
     batchNumber: string;
     productionDate: string;
     actualQty: string;
+    wastageQty: string;
     totalBatchCost: string;
     productName: string;
     recipeName: string;
@@ -172,7 +174,12 @@ export function ProductionManager({
 
   return (
     <div className="space-y-6">
-      <div className="grid items-start gap-6 xl:grid-cols-2">
+      <SectionJump sections={[
+        { id: "production-actions", label: "Create recipe or record batch" },
+        { id: "production-recipes", label: "Active recipes" },
+        { id: "production-batches", label: "Recent production batches" },
+      ]} />
+      <div id="production-actions" className="scroll-mt-24 grid items-start gap-6 xl:grid-cols-2">
         <Card>
           <details open={products.length === 0 || ingredients.length === 0}>
             <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
@@ -442,6 +449,15 @@ export function ProductionManager({
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input
+                  id="productionDate"
+                  name="productionDate"
+                  label="Production date"
+                  type="date"
+                  required
+                />
+              </div>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Input
                   id="plannedQty"
                   name="plannedQty"
                   label="Planned output"
@@ -458,6 +474,15 @@ export function ProductionManager({
                   label="Actual finished output"
                   type="number"
                   min="0.0001"
+                  step="0.0001"
+                  required
+                />
+                <Input
+                  id="wastageQty"
+                  name="wastageQty"
+                  label="Damaged / rejected output"
+                  type="number"
+                  min="0"
                   step="0.0001"
                   required
                 />
@@ -572,7 +597,7 @@ export function ProductionManager({
         </Card>
       </div>
 
-      <Card>
+      <Card id="production-recipes">
         <CardHeader
           title="Active recipes"
           description="Saving a new recipe for a product replaces its active version."
@@ -612,7 +637,7 @@ export function ProductionManager({
         )}
       </Card>
 
-      <Card>
+      <Card id="production-batches">
         <CardHeader
           title="Recent production batches"
           description="Latest recorded output and calculated material cost"
@@ -693,7 +718,7 @@ export function ProductionManager({
                       )}
                     </td>
                     <td className="px-4 py-3 text-right text-sm text-gray-700">
-                      {batch.actualQty}
+                      {batch.actualQty} finished · {batch.wastageQty} damaged
                     </td>
                     <td className="px-4 py-3 text-right text-sm font-semibold text-gray-900">
                       {formatUGX(batch.totalBatchCost)}

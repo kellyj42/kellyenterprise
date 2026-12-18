@@ -51,6 +51,15 @@ export async function POST(req: NextRequest) {
     });
 
     if (!user || !user.isActive || !verifyPassword(password, user.passwordHash)) {
+      await prisma.auditLog.create({
+        data: {
+          userId: null,
+          action: "LOGIN_FAILED",
+          entityType: "Authentication",
+          entityId: "login",
+          details: { reason: "INVALID_CREDENTIALS" },
+        },
+      });
       return failureResponse(
         req,
         "Invalid email or password",

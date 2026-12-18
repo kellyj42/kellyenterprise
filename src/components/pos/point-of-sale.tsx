@@ -35,6 +35,7 @@ interface PointOfSaleProps {
     receiptNumber: string;
     saleDate: string;
     totalAmount: string;
+    status: "COMPLETED" | "REVERSED";
     itemCount: number;
     paymentMethod: PaymentMethod;
     reversalRequestKey: string;
@@ -392,7 +393,7 @@ export function PointOfSale({
                 {recentSales.map((sale) => (
                   <tr key={sale.id}>
                     <td className="px-4 py-3 text-sm font-semibold text-gray-900">
-                      {sale.receiptNumber}
+                      <a className="underline decoration-amber-400 underline-offset-2" href={`/pos/receipt/${sale.id}`}>{sale.receiptNumber}</a>
                     </td>
                     <td className="px-4 py-3 text-sm text-gray-600">
                       {sale.saleDate}
@@ -407,13 +408,10 @@ export function PointOfSale({
                       {PAYMENT_METHOD_LABELS[sale.paymentMethod]}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <Badge tone="success">Completed</Badge>
+                      <Badge tone={sale.status === "COMPLETED" ? "success" : "neutral"}>{sale.status === "COMPLETED" ? "Completed" : "Reversed"}</Badge>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <SaleReversalForm
-                        saleId={sale.id}
-                        requestKey={sale.reversalRequestKey}
-                      />
+                      {sale.status === "COMPLETED" ? <SaleReversalForm saleId={sale.id} requestKey={sale.reversalRequestKey} /> : <span className="text-xs text-gray-500">Receipt retained</span>}
                     </td>
                   </tr>
                 ))}

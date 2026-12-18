@@ -2,6 +2,7 @@ import { connection } from "next/server";
 import { Prisma } from "../../../generated/prisma/client";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader } from "@/components/ui/card";
+import { SectionJump } from "@/components/ui/section-jump";
 import { formatUGX } from "@/lib/currency";
 import {
   formatKampalaDateTime,
@@ -41,6 +42,10 @@ function sumDecimals(values: Array<Prisma.Decimal | null | undefined>) {
     (total, value) => total.plus(value ?? new Prisma.Decimal(0)),
     new Prisma.Decimal(0)
   );
+}
+
+function StatementRow({ label, amount }: { label: string; amount: Prisma.Decimal }) {
+  return <div className="flex justify-between gap-4 py-2 text-sm"><span className="text-gray-700">{label}</span><span className="font-semibold tabular-nums">{formatUGX(amount.toString())}</span></div>;
 }
 
 export default async function ReportsPage({
@@ -166,9 +171,12 @@ export default async function ReportsPage({
         where: { isActive: true },
         orderBy: { name: "asc" },
         select: {
+          id: true,
+          name: true,
           currentStock: true,
           reorderLevel: true,
           averageUnitCost: true,
+          unit: { select: { symbol: true } },
         },
       }),
       prisma.expense.groupBy({
@@ -270,6 +278,68 @@ export default async function ReportsPage({
       })
     : [];
   const accountById = new Map(accounts.map((account) => [account.id, account]));
+  const statementAccounts = await prisma.account.findMany({
+    where: { isActive: true }, orderBy: { code: "asc" },
+    select: { id: true, code: true, name: true, type: true },
+  });
+  const [salesBySize, stockMovements, productionConsumption, salesTimeline, cashLedgerLines] = await Promise.all([
+    prisma.saleItem.groupBy({ by: ["productSize"], where: { sale: { is: { status: "COMPLETED", saleDate: range } } }, _sum: { quantity: true, lineTotal: true }, orderBy: { _sum: { lineTotal: "desc" } } }),
+    prisma.stockMovement.groupBy({ by: ["type"], where: { createdAt: range }, _sum: { quantityChange: true, totalCost: true }, _count: { _all: true } }),
+    prisma.productionConsumption.groupBy({ by: ["inventoryItemId"], where: { productionBatch: { is: { productionDate: range } } }, _sum: { actualQty: true, totalCost: true } }),
+    prisma.sale.findMany({ where: { status: "COMPLETED", saleDate: range }, select: { saleDate: true, totalAmount: true } }),
+    prisma.journalLine.findMany({ where: { journalEntry: { is: { status: { in: ["POSTED", "REVERSED"] }, entryDate: range } }, account: { code: { in: ["1000", "1010", "1020", "1030", "1040"] } } }, select: { debit: true, credit: true, journalEntry: { select: { sourceType: true, description: true } } } }),
+  ]);
+  const salesByDay = new Map<string, Prisma.Decimal>();
+  for (const sale of salesTimeline) {
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala", year: "numeric", month: "2-digit", day: "2-digit" }).format(sale.saleDate);
+    salesByDay.set(day, (salesByDay.get(day) ?? new Prisma.Decimal(0)).plus(sale.totalAmount));
+  }
+  const salesByWeek = new Map<string, Prisma.Decimal>();
+  const salesByMonth = new Map<string, Prisma.Decimal>();
+  for (const [day, amount] of salesByDay) {
+    const date = new Date(`${day}T00:00:00Z`);
+    const monday = new Date(date);
+    monday.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+    const week = monday.toISOString().slice(0, 10);
+    const month = day.slice(0, 7);
+    salesByWeek.set(week, (salesByWeek.get(week) ?? new Prisma.Decimal(0)).plus(amount));
+    salesByMonth.set(month, (salesByMonth.get(month) ?? new Prisma.Decimal(0)).plus(amount));
+  }
+  const consumedItemIds = productionConsumption.map((row) => row.inventoryItemId);
+  const consumedItems = consumedItemIds.length ? await prisma.inventoryItem.findMany({ where: { id: { in: consumedItemIds } }, select: { id: true, name: true } }) : [];
+  const consumedItemById = new Map(consumedItems.map((item) => [item.id, item.name]));
+  const throughDateLines = await prisma.journalLine.groupBy({
+    by: ["accountId"],
+    where: { journalEntry: { is: { status: { in: ["POSTED", "REVERSED"] }, entryDate: { lte: getKampalaDayRangeUtc(endDate).endUtc } } } },
+    _sum: { debit: true, credit: true },
+  });
+  const statementBalances = new Map(throughDateLines.map((group) => [
+    group.accountId,
+    (group._sum.debit ?? new Prisma.Decimal(0)).minus(group._sum.credit ?? new Prisma.Decimal(0)),
+  ]));
+  const normalBalance = (account: (typeof statementAccounts)[number]) => {
+    const raw = statementBalances.get(account.id) ?? new Prisma.Decimal(0);
+    return ["LIABILITY", "EQUITY", "INCOME"].includes(account.type) ? raw.negated() : raw;
+  };
+  const balanceByType = (type: string) => statementAccounts
+    .filter((account) => account.type === type)
+    .reduce((sum, account) => sum.plus(normalBalance(account)), new Prisma.Decimal(0));
+  const assets = balanceByType("ASSET");
+  const liabilities = balanceByType("LIABILITY");
+  const capital = balanceByType("EQUITY");
+  const retainedEarnings = balanceByType("INCOME")
+    .minus(balanceByType("CONTRA_REVENUE"))
+    .minus(balanceByType("EXPENSE"));
+  const equityTotal = capital.plus(retainedEarnings);
+  const cashAccountIds = statementAccounts.filter((account) => account.code.startsWith("10")).map((account) => account.id);
+  const cashAtEnd = cashAccountIds.reduce((sum, id) => sum.plus(statementBalances.get(id) ?? new Prisma.Decimal(0)), new Prisma.Decimal(0));
+  const actualCashFlow = cashLedgerLines.reduce((sum, line) => sum.plus(line.debit).minus(line.credit), new Prisma.Decimal(0));
+  const financingCashFlow = cashLedgerLines.filter((line) => line.journalEntry.description.includes("OWNER CONTRIBUTION") || line.journalEntry.description.includes("OWNER WITHDRAWAL")).reduce((sum, line) => sum.plus(line.debit).minus(line.credit), new Prisma.Decimal(0));
+  const investingCashFlow = cashLedgerLines.filter((line) => line.journalEntry.sourceType === "EQUIPMENT_PURCHASE").reduce((sum, line) => sum.plus(line.debit).minus(line.credit), new Prisma.Decimal(0));
+  const operatingCashFlow = actualCashFlow.minus(financingCashFlow).minus(investingCashFlow);
+  const priorDate = new Date(getKampalaDayRangeUtc(startDate).startUtc.getTime() - 1);
+  const openingCashLines = await prisma.journalLine.findMany({ where: { journalEntry: { is: { status: { in: ["POSTED", "REVERSED"] }, entryDate: { lte: priorDate } } }, account: { code: { in: ["1000", "1010", "1020", "1030", "1040"] } } }, select: { debit: true, credit: true } });
+  const openingCash = openingCashLines.reduce((sum, line) => sum.plus(line.debit).minus(line.credit), new Prisma.Decimal(0));
   const categoryById = new Map(
     expenseCategories.map((category) => [category.id, category.name])
   );
@@ -363,7 +433,23 @@ export default async function ReportsPage({
         </p>
       </header>
 
-      <Card>
+      <SectionJump sections={[
+        { id: "report-filters", label: "Date range" },
+        { id: "report-summary", label: "Sales and profit" },
+        { id: "report-statements", label: "Balance Sheet and Cash Flow" },
+        { id: "report-balances", label: "Account balances" },
+        { id: "report-sales-analysis", label: "Sales by date, product size and raw material" },
+        { id: "report-low-stock", label: "Low stock" },
+        { id: "report-comparison", label: "Previous month comparison" },
+        { id: "report-cash-supplier", label: "Cash and supplier balances" },
+        { id: "report-expenses-purchases", label: "Expenses and purchases" },
+        { id: "report-production-inventory", label: "Production, cash and inventory" },
+        { id: "report-top-products", label: "Top products" },
+        { id: "report-ledger", label: "Posted ledger activity" },
+        { id: "report-recent", label: "Recent expenses and journal entries" },
+      ]} />
+
+      <Card id="report-filters">
         <form className="flex flex-wrap items-end gap-3" method="get">
           <div>
             <label
@@ -414,14 +500,48 @@ export default async function ReportsPage({
         )}
       </Card>
 
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <section id="report-summary" className="scroll-mt-24 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <SummaryCard title="Sales" value={formatUGX(revenue.toString())} detail={`${sales._count._all} completed sales`} />
         <SummaryCard title="Cost of goods sold" value={formatUGX(costOfGoods.toString())} detail="Cost recorded on completed sales" />
         <SummaryCard title="Operating expenses" value={formatUGX(expenseTotal.toString())} detail={`${expenses._count._all} expenses`} />
         <SummaryCard title="Net profit" value={formatUGX(netProfit.toString())} detail={`Gross profit ${formatUGX(grossProfit.toString())}`} />
       </section>
 
-      <Card>
+      <section id="report-statements" className="scroll-mt-24 grid gap-5 xl:grid-cols-2">
+        <Card>
+          <CardHeader title="Balance Sheet" description={`Balances through ${endDate}; sourced from posted ledger entries`} />
+          <StatementRow label="Total assets" amount={assets} />
+          <StatementRow label="Total liabilities" amount={liabilities} />
+          <StatementRow label="Owner equity and retained earnings" amount={equityTotal} />
+          <div className="mt-3 border-t pt-3"><StatementRow label="Liabilities + equity" amount={liabilities.plus(equityTotal)} /></div>
+          {!assets.equals(liabilities.plus(equityTotal)) && <p className="mt-2 text-xs text-amber-700">Ledger balances do not currently reconcile; review opening balances and unposted legacy transactions.</p>}
+        </Card>
+        <Card>
+          <CardHeader title="Cash Flow Summary" description={`${startDate} – ${endDate}; ledger balance cash accounts 1000–1099`} />
+          <StatementRow label="Net operating cash flow" amount={operatingCashFlow} />
+          <StatementRow label="Net investing cash flow" amount={investingCashFlow} />
+          <StatementRow label="Net financing cash flow" amount={financingCashFlow} />
+          <div className="mt-3 border-t pt-3"><StatementRow label="Net change in cash" amount={actualCashFlow} /></div>
+          <StatementRow label="Cash and cash equivalents at period start" amount={openingCash} />
+          <StatementRow label="Cash and cash equivalents at period end" amount={cashAtEnd} />
+          <p className="mt-2 text-xs text-gray-500">Cash-flow categories are estimates from source transaction totals; non-cash payments are included in totals until payment-method allocations are represented in the ledger.</p>
+        </Card>
+      </section>
+
+      <Card id="report-balances">
+        <CardHeader title="Account Balances and General Ledger" description={`Cumulative balances through ${endDate}; this period’s debit and credit activity`} />
+        <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead className="border-b text-xs uppercase text-gray-500"><tr><th className="py-2">Account</th><th className="py-2 text-right">Balance</th><th className="py-2 text-right">Period debits</th><th className="py-2 text-right">Period credits</th></tr></thead><tbody>{statementAccounts.map((account) => { const balance = normalBalance(account); const activity = journalGroups.find((group) => group.accountId === account.id); return <tr key={account.id} className="border-b border-gray-100"><td className="py-2"><span className="mr-2 font-mono text-gray-500">{account.code}</span>{account.name}</td><td className="py-2 text-right">{formatUGX(balance.toString())}</td><td className="py-2 text-right">{formatUGX((activity?._sum.debit ?? new Prisma.Decimal(0)).toString())}</td><td className="py-2 text-right">{formatUGX((activity?._sum.credit ?? new Prisma.Decimal(0)).toString())}</td></tr>; })}</tbody></table></div>
+      </Card>
+
+      <section id="report-sales-analysis" className="scroll-mt-24 grid gap-5 xl:grid-cols-3">
+        <Card><CardHeader title="Daily, weekly and monthly sales" description={`Completed receipts from ${startDate} through ${endDate}`} />{salesTimeline.length === 0 ? <p className="text-sm text-gray-500">No sales in this period.</p> : <><p className="mb-2 text-xs font-semibold text-gray-600">Daily</p>{[...salesByDay].sort(([a], [b]) => a.localeCompare(b)).slice(-7).map(([period, amount]) => <div key={period} className="flex justify-between py-1 text-sm"><span>{period}</span><strong>{formatUGX(amount.toString())}</strong></div>)}<p className="mb-2 mt-3 text-xs font-semibold text-gray-600">Weekly totals</p>{[...salesByWeek].sort(([a], [b]) => a.localeCompare(b)).map(([period, amount]) => <div key={period} className="flex justify-between py-1 text-sm"><span>Week of {period}</span><strong>{formatUGX(amount.toString())}</strong></div>)}<p className="mb-2 mt-3 text-xs font-semibold text-gray-600">Monthly totals</p>{[...salesByMonth].sort(([a], [b]) => a.localeCompare(b)).map(([period, amount]) => <div key={period} className="flex justify-between py-1 text-sm"><span>{period}</span><strong>{formatUGX(amount.toString())}</strong></div>)}</>}</Card>
+        <Card><CardHeader title="Sales by product size" description={`${startDate} – ${endDate}`} />{salesBySize.length ? salesBySize.map((row) => <div key={row.productSize ?? "unsized"} className="flex justify-between border-b py-2 text-sm"><span>{row.productSize ?? "No size recorded"} · {(row._sum.quantity ?? new Prisma.Decimal(0)).toString()} units</span><strong>{formatUGX((row._sum.lineTotal ?? new Prisma.Decimal(0)).toString())}</strong></div>) : <p className="text-sm text-gray-500">No sales in this period.</p>}</Card>
+        <Card><CardHeader title="Raw material consumption" description="Production batch consumption during the selected dates" />{productionConsumption.length ? productionConsumption.map((row) => <div key={row.inventoryItemId} className="flex justify-between border-b py-2 text-sm"><span>{consumedItemById.get(row.inventoryItemId) ?? "Inventory item"} · {(row._sum.actualQty ?? new Prisma.Decimal(0)).toString()}</span><strong>{formatUGX((row._sum.totalCost ?? new Prisma.Decimal(0)).toString())}</strong></div>) : <p className="text-sm text-gray-500">No production consumption recorded.</p>}</Card>
+        <Card><CardHeader title="Stock movement" description={`${startDate} – ${endDate}; all inventory movement types`} />{stockMovements.length ? stockMovements.map((row) => <div key={row.type} className="flex justify-between border-b py-2 text-sm"><span>{row.type.replaceAll("_", " ")} · {row._count._all}</span><strong>{(row._sum.quantityChange ?? new Prisma.Decimal(0)).toString()} qty / {formatUGX((row._sum.totalCost ?? new Prisma.Decimal(0)).toString())}</strong></div>) : <p className="text-sm text-gray-500">No stock movement in this period.</p>}</Card>
+      </section>
+      <Card id="report-low-stock"><CardHeader title="Low-stock items" description="Active items at or below their reorder level" />{inventoryItems.filter((item) => item.currentStock.lessThanOrEqualTo(item.reorderLevel)).length ? <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{inventoryItems.filter((item) => item.currentStock.lessThanOrEqualTo(item.reorderLevel)).map((item) => <div key={item.id} className="rounded-lg bg-amber-50 px-3 py-2 text-sm"><strong>{item.name}</strong><div>{item.currentStock.toString()} {item.unit.symbol} on hand · reorder at {item.reorderLevel.toString()}</div></div>)}</div> : <p className="text-sm text-gray-500">No active items are at or below reorder level.</p>}</Card>
+
+      <Card id="report-comparison">
         <CardHeader
           title="Compared with the previous month"
           description={`${startDate} – ${endDate} compared with ${previousPeriod.from} – ${previousPeriod.to}`}
@@ -478,7 +598,7 @@ export default async function ReportsPage({
         </div>
       </Card>
 
-      <section className="grid gap-5 md:grid-cols-3">
+      <section id="report-cash-supplier" className="scroll-mt-24 grid gap-5 md:grid-cols-3">
         <Card>
           <CardHeader
             title="Cash in till"
@@ -546,7 +666,7 @@ export default async function ReportsPage({
         </p>
       )}
 
-      <section className="grid gap-5 xl:grid-cols-2">
+      <section id="report-expenses-purchases" className="scroll-mt-24 grid gap-5 xl:grid-cols-2">
         <Card>
           <CardHeader
             title="Purchasing summary"
@@ -596,7 +716,7 @@ export default async function ReportsPage({
         </Card>
       </section>
 
-      <section className="grid gap-5 xl:grid-cols-3">
+      <section id="report-production-inventory" className="scroll-mt-24 grid gap-5 xl:grid-cols-3">
         <Card>
           <CardHeader
             title="Production"
@@ -647,7 +767,7 @@ export default async function ReportsPage({
         </Card>
       </section>
 
-      <Card>
+      <Card id="report-top-products">
         <CardHeader
           title="Top products"
           description="Completed sales ranked by recorded sales value"
@@ -684,7 +804,7 @@ export default async function ReportsPage({
         )}
       </Card>
 
-      <Card>
+      <Card id="report-ledger">
         <CardHeader
           title="Posted ledger activity"
           description="Posted debit and credit totals for the selected period"
@@ -761,7 +881,7 @@ export default async function ReportsPage({
         )}
       </Card>
 
-      <section className="grid gap-5 xl:grid-cols-2">
+      <section id="report-recent" className="scroll-mt-24 grid gap-5 xl:grid-cols-2">
         <Card>
           <CardHeader
             title="Recent expenses"

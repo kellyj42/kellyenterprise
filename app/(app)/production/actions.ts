@@ -15,6 +15,7 @@ import {
 } from "@/lib/accounting/idempotency";
 import { calculateProductionConsumption } from "@/lib/production/calculate-consumption";
 import { prisma } from "@/lib/prisma";
+import { writeAuditLog } from "@/lib/audit-log";
 import { requestKeySchema } from "@/schemas/common";
 import { getUnitConversionFactor } from "@/lib/units/conversion";
 import type { FormActionState } from "@/lib/form-action-state";
@@ -41,7 +42,7 @@ export async function createRecipe(
   _previousState: FormActionState,
   formData: FormData
 ): Promise<FormActionState> {
-  await requireSession();
+  const session = await requireSession();
   let items: unknown;
   try {
     items = JSON.parse(getText(formData, "items"));
@@ -147,7 +148,7 @@ export async function createRecipe(
           data: { isActive: false },
         });
 
-        await tx.recipe.create({
+        const recipe = await tx.recipe.create({
           data: {
             productId: product.id,
             version,
@@ -170,7 +171,9 @@ export async function createRecipe(
               }),
             },
           },
+          select: { id: true },
         });
+        await writeAuditLog(tx, { userId: session.userId, action: "RECIPE_VERSION_CREATED", entityType: "Recipe", entityId: recipe.id, details: { productId: product.id, version, name: parsed.data.name } });
 
         return {
           error: false,
@@ -218,8 +221,10 @@ export async function recordProductionBatch(
   }
   const parsed = productionBatchSchema.safeParse({
     recipeId: getText(formData, "recipeId"),
+    productionDate: getText(formData, "productionDate"),
     plannedQty: getText(formData, "plannedQty"),
     actualQty: getText(formData, "actualQty"),
+    wastageQty: getText(formData, "wastageQty"),
     consumptions,
     notes: getText(formData, "notes"),
   });
@@ -314,6 +319,10 @@ export async function recordProductionBatch(
 
         const plannedQty = new Prisma.Decimal(parsed.data.plannedQty);
         const actualQty = new Prisma.Decimal(parsed.data.actualQty);
+        const outputWastage = new Prisma.Decimal(parsed.data.wastageQty);
+        if (actualQty.plus(outputWastage).greaterThan(plannedQty)) {
+          return { error: true, message: "Finished output plus damaged output cannot exceed planned output." };
+        }
         const actualConsumptionByItemId = new Map(
           parsed.data.consumptions.map((consumption) => [
             consumption.inventoryItemId,
@@ -404,9 +413,8 @@ export async function recordProductionBatch(
             recipeId: recipe.id,
             plannedQty,
             actualQty,
-            wastageQty: plannedQty.greaterThan(actualQty)
-              ? plannedQty.minus(actualQty)
-              : new Prisma.Decimal(0),
+            productionDate: new Date(`${parsed.data.productionDate}T00:00:00+03:00`),
+            wastageQty: outputWastage,
             totalBatchCost,
             unitCost: batchUnitCost,
             notes: parsed.data.notes || null,

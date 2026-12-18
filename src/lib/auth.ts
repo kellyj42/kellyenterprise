@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
+import { prisma } from "@/lib/prisma";
 
 export const SESSION_COOKIE_NAME = "ke_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -68,7 +69,13 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
     }
 
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as SessionPayload;
-    if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+    if (
+      typeof parsed.userId !== "string" ||
+      parsed.userId.length === 0 ||
+      typeof parsed.exp !== "number" ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp < Math.floor(Date.now() / 1000)
+    ) {
       return null;
     }
     return parsed;
@@ -80,7 +87,22 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
 export async function getSession(): Promise<SessionPayload | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  return verifySessionToken(token);
+  const payload = verifySessionToken(token);
+  if (!payload) return null;
+  // The signed token proves authentication only. The database remains authoritative
+  // for current account status and permissions so deactivation/role changes apply now.
+  const user = await prisma.user.findUnique({
+    where: { id: payload.userId },
+    select: { id: true, email: true, name: true, role: true, isActive: true },
+  });
+  if (!user?.isActive) return null;
+  return {
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    exp: payload.exp,
+  };
 }
 
 export function getSessionCookieOptions() {

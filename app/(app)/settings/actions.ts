@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { writeAuditLog } from "@/lib/audit-log";
 import type { FormActionState } from "@/lib/form-action-state";
 
 const SETTING_KEYS = [
@@ -72,38 +73,41 @@ export async function updateSystemSetting(
   }
 
   const value = enabled === "true";
-  switch (setting) {
-    case "cashPaymentsEnabled":
-      await prisma.businessSettings.update({
+  await prisma.$transaction(async (tx) => {
+    switch (setting) {
+      case "cashPaymentsEnabled":
+        await tx.businessSettings.update({
         where: { id: "default" },
         data: { cashPaymentsEnabled: value },
       });
       break;
-    case "bankTransferPaymentsEnabled":
-      await prisma.businessSettings.update({
+      case "bankTransferPaymentsEnabled":
+        await tx.businessSettings.update({
         where: { id: "default" },
         data: { bankTransferPaymentsEnabled: value },
       });
       break;
-    case "mtnMobileMoneyPaymentsEnabled":
-      await prisma.businessSettings.update({
+      case "mtnMobileMoneyPaymentsEnabled":
+        await tx.businessSettings.update({
         where: { id: "default" },
         data: { mtnMobileMoneyPaymentsEnabled: value },
       });
       break;
-    case "airtelMoneyPaymentsEnabled":
-      await prisma.businessSettings.update({
+      case "airtelMoneyPaymentsEnabled":
+        await tx.businessSettings.update({
         where: { id: "default" },
         data: { airtelMoneyPaymentsEnabled: value },
       });
       break;
-    case "monitorEnabled":
-      await prisma.businessSettings.update({
+      case "monitorEnabled":
+        await tx.businessSettings.update({
         where: { id: "default" },
         data: { monitorEnabled: value },
       });
       break;
-  }
+    }
+    await writeAuditLog(tx, { userId: session.userId, action: "SYSTEM_SETTING_UPDATED", entityType: "BusinessSettings", entityId: "default", details: { setting, enabled: value } });
+  });
 
   revalidatePath("/", "layout");
   revalidatePath("/settings");

@@ -4,6 +4,7 @@ import { useActionState, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
+import { SectionJump } from "@/components/ui/section-jump";
 import { Input } from "@/components/ui/input";
 import {
   adjustStock,
@@ -139,7 +140,14 @@ export function InventoryManager({
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-2">
+      <SectionJump sections={[
+        { id: "inventory-actions", label: "Add item and adjust stock" },
+        { id: "inventory-stocktake", label: "Physical stocktake" },
+        { id: "inventory-items", label: "Inventory items" },
+        { id: "inventory-history", label: "Stocktake history" },
+        { id: "inventory-movements", label: "Recent stock movements" },
+      ]} />
+      <div id="inventory-actions" className="scroll-mt-24 grid gap-6 xl:grid-cols-2">
         <Card>
           <details open={units.length === 0}>
             <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
@@ -358,7 +366,7 @@ export function InventoryManager({
         </Card>
       </div>
 
-      <Card>
+      <Card id="inventory-stocktake">
         <details open={activeItems.length === 0}>
           <summary className="mb-4 cursor-pointer list-inside text-base font-bold text-gray-900">
             Physical stocktake
@@ -483,7 +491,7 @@ export function InventoryManager({
         </details>
       </Card>
 
-      <Card>
+      <Card id="inventory-items">
         <CardHeader
           title="Inventory items"
           description={`${visibleItems.length} ${showInactive ? "deactivated" : "active"} item${visibleItems.length === 1 ? "" : "s"}`}
@@ -606,7 +614,7 @@ export function InventoryManager({
         )}
       </Card>
 
-      <Card>
+      <Card id="inventory-history">
         <CardHeader
           title="Stocktake history"
           description="Physical counts, system quantities, and recorded variances"
@@ -667,7 +675,7 @@ export function InventoryManager({
         )}
       </Card>
 
-      <Card>
+      <Card id="inventory-movements">
         <CardHeader
           title="Recent stock movements"
           description="The latest recorded adjustments"

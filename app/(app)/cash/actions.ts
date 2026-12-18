@@ -17,6 +17,7 @@ import {
 } from "@/lib/accounting/idempotency";
 import { postJournalEntry } from "@/lib/accounting/post-journal-entry";
 import { prisma } from "@/lib/prisma";
+import { writeAuditLog } from "@/lib/audit-log";
 import { requestKeySchema } from "@/schemas/common";
 import type { FormActionState } from "@/lib/form-action-state";
 
@@ -132,6 +133,7 @@ export async function openCashSession(
             data: { journalEntryId },
           });
         }
+        await writeAuditLog(tx, { userId: session.userId, action: "CASH_SESSION_OPENED", entityType: "CashSession", entityId: cashSession.id, details: { openingBalance: openingBalance.toString(), initialFloatPosted: isInitialFloat } });
         await completeIdempotencyKey(tx, requestKey.data, cashSession.id);
 
         return { error: false, message: "Cash session opened." };

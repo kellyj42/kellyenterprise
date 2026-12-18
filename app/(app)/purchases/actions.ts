@@ -20,6 +20,7 @@ import {
   isUniqueConstraintError,
 } from "@/lib/accounting/idempotency";
 import { prisma } from "@/lib/prisma";
+import { writeAuditLog } from "@/lib/audit-log";
 import { requestKeySchema } from "@/schemas/common";
 import { getUnitConversionFactor } from "@/lib/units/conversion";
 import {
@@ -51,7 +52,7 @@ export async function createSupplier(
   _previousState: FormActionState,
   formData: FormData
 ): Promise<FormActionState> {
-  await requireSession();
+  const session = await requireSession();
   const parsed = supplierSchema.safeParse({
     name: getText(formData, "name"),
     phone: getText(formData, "phone"),
@@ -65,13 +66,17 @@ export async function createSupplier(
     };
   }
 
-  await prisma.supplier.create({
+  await prisma.$transaction(async (tx) => {
+    const supplier = await tx.supplier.create({
     data: {
       name: parsed.data.name,
       phone: parsed.data.phone || null,
       email: parsed.data.email || null,
       address: parsed.data.address || null,
     },
+      select: { id: true },
+    });
+    await writeAuditLog(tx, { userId: session.userId, action: "SUPPLIER_CREATED", entityType: "Supplier", entityId: supplier.id, details: { name: parsed.data.name } });
   });
   revalidatePath("/purchases");
   return { error: false, message: "Supplier added." };
@@ -81,7 +86,7 @@ export async function updateSupplier(
   _previousState: FormActionState,
   formData: FormData
 ): Promise<FormActionState> {
-  await requireSession();
+  const session = await requireSession();
   const parsed = updateSupplierSchema.safeParse({
     id: getText(formData, "id"),
     name: getText(formData, "name"),
@@ -97,7 +102,8 @@ export async function updateSupplier(
   }
 
   try {
-    await prisma.supplier.update({
+    await prisma.$transaction(async (tx) => {
+      await tx.supplier.update({
       where: { id: parsed.data.id },
       data: {
         name: parsed.data.name,
@@ -105,6 +111,8 @@ export async function updateSupplier(
         email: parsed.data.email || null,
         address: parsed.data.address || null,
       },
+      });
+      await writeAuditLog(tx, { userId: session.userId, action: "SUPPLIER_UPDATED", entityType: "Supplier", entityId: parsed.data.id, details: { name: parsed.data.name } });
     });
   } catch (error) {
     if (
@@ -122,7 +130,7 @@ export async function updateSupplier(
 }
 
 export async function setSupplierActive(formData: FormData): Promise<void> {
-  await requireSession();
+  const session = await requireSession();
   const parsedId = idSchema.safeParse(getText(formData, "id"));
   if (!parsedId.success) throw new Error("Invalid supplier.");
   const isActiveValue = getText(formData, "isActive");
@@ -130,9 +138,9 @@ export async function setSupplierActive(formData: FormData): Promise<void> {
     throw new Error("Invalid supplier status.");
   }
 
-  await prisma.supplier.update({
-    where: { id: parsedId.data },
-    data: { isActive: isActiveValue === "true" },
+  await prisma.$transaction(async (tx) => {
+    await tx.supplier.update({ where: { id: parsedId.data }, data: { isActive: isActiveValue === "true" } });
+    await writeAuditLog(tx, { userId: session.userId, action: isActiveValue === "true" ? "SUPPLIER_ACTIVATED" : "SUPPLIER_DEACTIVATED", entityType: "Supplier", entityId: parsedId.data });
   });
 
   revalidatePath("/purchases");
@@ -455,6 +463,7 @@ export async function recordPurchase(
           where: { id: purchase.id },
           data: { journalEntryId },
         });
+        await writeAuditLog(tx, { userId: session.userId, action: "PURCHASE_RECORDED", entityType: "Purchase", entityId: purchase.id, details: { purchaseNumber, amount: totalAmount.toString(), amountPaid: amountPaid.toString(), supplierId } });
         await completeIdempotencyKey(tx, requestKey.data, purchase.id);
 
         return {
@@ -648,6 +657,7 @@ export async function recordPurchasePayment(
             data: { expectedClosingCash: cashBalance.minus(amount) },
           });
         }
+        await writeAuditLog(tx, { userId: session.userId, action: "PURCHASE_PAYMENT_RECORDED", entityType: "PurchasePayment", entityId: purchasePayment.id, details: { purchaseId: purchase.id, amount: amount.toString(), paymentMethod: parsed.data.paymentMethod } });
         await completeIdempotencyKey(tx, requestKey.data, purchasePayment.id);
 
         return {

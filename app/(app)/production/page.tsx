@@ -91,6 +91,7 @@ async function ProductionData() {
         batchNumber: true,
         productionDate: true,
         actualQty: true,
+        wastageQty: true,
         totalBatchCost: true,
         product: { select: { name: true, size: true } },
         recipe: { select: { name: true } },
@@ -153,6 +154,7 @@ async function ProductionData() {
         ...batch,
         productionDate: formatKampalaDateTime(batch.productionDate),
         actualQty: batch.actualQty.toString(),
+        wastageQty: batch.wastageQty.toString(),
         totalBatchCost: batch.totalBatchCost.toString(),
         productName: [batch.product.name, batch.product.size]
           .filter(Boolean)

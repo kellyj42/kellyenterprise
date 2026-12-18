@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { Prisma } from "../../../generated/prisma/client";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader } from "@/components/ui/card";
+import { SectionJump } from "@/components/ui/section-jump";
 import { formatUGX } from "@/lib/currency";
 import { prisma } from "@/lib/prisma";
 import {
@@ -16,6 +17,7 @@ export const instant = false;
 type SearchParams = Promise<{
   from?: string | string[];
   to?: string | string[];
+  accountId?: string | string[];
 }>;
 
 function getDateParam(value: string | string[] | undefined) {
@@ -72,6 +74,7 @@ async function AccountingData({ searchParams }: { searchParams: SearchParams }) 
     gte: getKampalaDayRangeUtc(startDate).startUtc,
     lte: getKampalaDayRangeUtc(endDate).endUtc,
   };
+  const requestedAccountId = getDateParam(params.accountId);
 
   const [accounts, entries, groupedLines] = await Promise.all([
     prisma.account.findMany({
@@ -104,12 +107,20 @@ async function AccountingData({ searchParams }: { searchParams: SearchParams }) 
       by: ["accountId"],
       where: {
         journalEntry: {
-          is: { status: { in: ["POSTED", "REVERSED"] }, entryDate: range },
+          is: { status: { in: ["POSTED", "REVERSED"] }, entryDate: { lte: getKampalaDayRangeUtc(endDate).endUtc } },
         },
       },
       _sum: { debit: true, credit: true },
     }),
   ]);
+  const selectedAccountId = accounts.some((account) => account.id === requestedAccountId)
+    ? requestedAccountId!
+    : accounts[0]?.id;
+  const generalLedger = selectedAccountId ? await prisma.journalLine.findMany({
+    where: { accountId: selectedAccountId, journalEntry: { is: { status: { in: ["POSTED", "REVERSED"] }, entryDate: range } } },
+    orderBy: [{ journalEntry: { entryDate: "asc" } }, { createdAt: "asc" }],
+    select: { debit: true, credit: true, memo: true, journalEntry: { select: { entryNumber: true, entryDate: true, description: true } } },
+  }) : [];
 
   const totalsByAccount = new Map(
     groupedLines.map((group) => [
@@ -145,7 +156,15 @@ async function AccountingData({ searchParams }: { searchParams: SearchParams }) 
         </p>
       </header>
 
-      <Card>
+      <SectionJump sections={[
+        { id: "accounting-period", label: "Date range" },
+        { id: "accounting-trial-balance", label: "Trial Balance" },
+        { id: "accounting-general-ledger", label: "General Ledger" },
+        { id: "accounting-journal-entries", label: "Journal entries" },
+        { id: "accounting-chart", label: "Chart of Accounts" },
+      ]} />
+
+      <Card id="accounting-period">
         <form method="get" className="grid gap-3 sm:grid-cols-[160px_160px_auto] sm:items-end">
           <label className="grid gap-1 text-xs font-semibold text-gray-600">
             From
@@ -179,7 +198,7 @@ async function AccountingData({ searchParams }: { searchParams: SearchParams }) 
         )}
       </Card>
 
-      <Card>
+      <Card id="accounting-trial-balance">
         <CardHeader
           title="Trial Balance"
           description={`${formatKampalaDate(new Date(`${startDate}T00:00:00+03:00`))} to ${formatKampalaDate(new Date(`${endDate}T00:00:00+03:00`))}`}
@@ -221,7 +240,17 @@ async function AccountingData({ searchParams }: { searchParams: SearchParams }) 
         )}
       </Card>
 
-      <Card>
+      <Card id="accounting-general-ledger">
+        <CardHeader title="General Ledger" description={`Account activity from ${startDate} through ${endDate}`} />
+        <form method="get" className="mb-4 flex flex-wrap gap-2">
+          <input type="hidden" name="from" value={startDate} /><input type="hidden" name="to" value={endDate} />
+          <select name="accountId" defaultValue={selectedAccountId} className="rounded-lg border px-3 py-2 text-sm">{accounts.map((account) => <option key={account.id} value={account.id}>{account.code} · {account.name}</option>)}</select>
+          <button className="rounded-lg bg-gray-900 px-4 py-2 text-sm text-white">Show account</button>
+        </form>
+        {!generalLedger.length ? <p className="text-sm text-gray-500">No activity for this account in the selected period.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm"><thead className="border-b text-xs uppercase text-gray-500"><tr><th className="py-2">Date / Entry</th><th className="py-2">Description</th><th className="py-2 text-right">Debit</th><th className="py-2 text-right">Credit</th></tr></thead><tbody>{generalLedger.map((line, index) => <tr key={`${line.journalEntry.entryNumber}-${index}`} className="border-b"><td className="py-2">{formatKampalaDate(line.journalEntry.entryDate)} · {line.journalEntry.entryNumber}</td><td className="py-2">{line.memo ?? line.journalEntry.description}</td><td className="py-2 text-right">{formatUGX(line.debit.toString())}</td><td className="py-2 text-right">{formatUGX(line.credit.toString())}</td></tr>)}</tbody></table></div>}
+      </Card>
+
+      <Card id="accounting-journal-entries">
         <CardHeader title="Recent Journal Entries" description="Posted and reversed ledger entries" />
         {entries.length === 0 ? (
           <p className="text-sm text-gray-500">No journal entries in this period.</p>
@@ -266,7 +295,7 @@ async function AccountingData({ searchParams }: { searchParams: SearchParams }) 
         )}
       </Card>
 
-      <Card>
+      <Card id="accounting-chart">
         <CardHeader title="Chart of Accounts" description="Active general-ledger accounts" />
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {accounts.map((account) => (
