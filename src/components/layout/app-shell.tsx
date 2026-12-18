@@ -135,6 +135,7 @@ export function AppShell({
           {NAV_ITEMS.filter(
             (item) =>
               item.available &&
+              (!item.ownerOnly || ownerRole === "OWNER") &&
               ((item.href !== "/users" && item.href !== "/settings") ||
                 ownerRole === "OWNER")
           ).map((item) => {
