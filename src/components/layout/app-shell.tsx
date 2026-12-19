@@ -83,9 +83,10 @@ export function AppShell({
   const notificationCount = notificationsCleared ? 0 : activeNotificationCount;
 
   function setTheme(nextTheme: Theme) {
+    setThemeState(nextTheme);
+    document.documentElement.dataset.theme = nextTheme;
     const secure = window.location.protocol === "https:" ? "; Secure" : "";
     document.cookie = `theme-preference=${nextTheme}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
-    setThemeState(nextTheme);
   }
 
   async function handleLogout() {
